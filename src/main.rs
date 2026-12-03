@@ -18,8 +18,32 @@ use app::{
     ToggleSidebar, Wider,
 };
 
+/// The file named on the command line, if any: `mscribe notes.md`.
+fn file_argument() -> Result<Option<std::path::PathBuf>, String> {
+    let mut args = std::env::args_os().skip(1);
+    let Some(arg) = args.next() else { return Ok(None) };
+    if arg == "--help" || arg == "-h" {
+        return Err("usage: mscribe [FILE.md]".into());
+    }
+    if arg == "--version" || arg == "-V" {
+        return Err(format!("mscribe {}", env!("CARGO_PKG_VERSION")));
+    }
+    let path = std::path::PathBuf::from(&arg);
+    if !path.is_file() {
+        return Err(format!("mscribe: {} is not a file", path.display()));
+    }
+    Ok(Some(std::fs::canonicalize(&path).unwrap_or(path)))
+}
+
 fn main() {
-    gpui_kit::application().run(|cx| {
+    let open = match file_argument() {
+        Ok(open) => open,
+        Err(message) => {
+            println!("{message}");
+            std::process::exit(if message.starts_with("mscribe:") { 1 } else { 0 });
+        }
+    };
+    gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
 
         cx.bind_keys([
@@ -43,7 +67,7 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("mscribe".into()), ..Default::default() }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(window, cx)))
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(open, window, cx)))
             .expect("failed to open window");
         cx.activate(true);
     });

@@ -2,6 +2,7 @@
 name = "mscribe"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 description = "A Markdown reader and editor for macOS"
 homepage = "https://mscribe.dev"
 repository = "https://github.com/jtwg/mscribe"

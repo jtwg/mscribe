@@ -151,7 +151,9 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `open` is a file given on the command line (`mscribe notes.md`),
+    /// opened in place of the last file from the previous session.
+    pub fn new(open: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         let editor = cx.new(|cx| EditorState::new(window, cx).language("markdown").soft_wrap(true));
         let preview = cx.new(|cx| TextViewState::markdown("", cx));
@@ -201,7 +203,7 @@ impl MainWindow {
             this.rescan(ix, cx);
         }
         this.apply_theme(window, cx);
-        if let Some(path) = this.settings.last_file.clone().filter(|p| p.exists()) {
+        if let Some(path) = open.or_else(|| this.settings.last_file.clone()).filter(|p| p.exists()) {
             this.load_file(path, window, cx);
         }
         this.install_close_guard(window, cx);
