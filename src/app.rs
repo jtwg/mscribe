@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, InputEvent, Paste, RangeDecorationCollection, Redo, SelectAll, Undo,
 };
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -1022,6 +1022,7 @@ impl MainWindow {
                 _ => row.path.display().to_string(),
             });
             let remove_path = row.path.clone();
+            let copy_path = row.path.display().to_string();
             h_flex()
                 .id(("row", ix))
                 .w_full()
@@ -1035,6 +1036,12 @@ impl MainWindow {
                 .when(!is_current, |d| d.hover(|s| s.bg(hover_bg)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| this.click_row(path.clone(), kind.clone(), window, cx)))
+                .context_menu(move |menu, _, _| {
+                    let copy_path = copy_path.clone();
+                    menu.item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                    }))
+                })
                 .child(div().w(px(12.)).text_xs().text_color(muted).child(chevron))
                 .child(
                     v_flex()
