@@ -31,6 +31,16 @@ fail() { printf '\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 # ---- Prerequisites -------------------------------------------------------
 
 [ "$(uname)" = "Darwin" ] || fail "mscribe is a macOS app."
+# Find Rust even when this shell's PATH doesn't include it yet: rustup's
+# usual location, and Homebrew's rustup (Apple Silicon and Intel).
+if ! command -v cargo >/dev/null; then
+    for dir in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+        if [ -x "$dir/cargo" ]; then
+            PATH="$dir:$PATH"
+            break
+        fi
+    done
+fi
 command -v cargo >/dev/null || fail "Rust is not installed. Install it from https://rustup.rs, then run this again."
 command -v xcrun >/dev/null && xcrun --find metal >/dev/null 2>&1 \
     || fail "Xcode's Metal compiler was not found. Install Xcode from the App Store, open it once, then run:
