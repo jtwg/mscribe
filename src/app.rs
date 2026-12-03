@@ -425,11 +425,30 @@ impl MainWindow {
             e.set_selected_range(cursor..cursor, cx);
             e.focus(window, cx);
         });
-        self.preview.update(cx, |p, cx| {
-            let _ = p.reveal_range(offset..end, cx);
-        });
         self.status = None;
+        self.reveal_in_preview(offset..end, 20, cx);
         cx.notify();
+    }
+
+    /// Scroll the preview to the text rendered from `source` (a range in the
+    /// Markdown). Reveal works on rendered-text positions, so convert first.
+    /// Just after a file opens the preview may still be parsing it, so retry
+    /// for a moment before giving up.
+    fn reveal_in_preview(&mut self, source: std::ops::Range<usize>, attempts: usize, cx: &mut Context<Self>) {
+        let revealed = self.preview.update(cx, |p, cx| {
+            match p.rendered_text().range_for_source(source.clone()) {
+                Some(range) => p.reveal_range(range, cx).is_ok(),
+                None => false,
+            }
+        });
+        if revealed || attempts == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            this.update(cx, |this, cx| this.reveal_in_preview(source, attempts - 1, cx)).ok();
+        })
+        .detach();
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
