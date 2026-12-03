@@ -2,6 +2,16 @@
 name = "mscribe"
 version = "0.1.0"
 edition = "2024"
+description = "A Markdown reader and editor for macOS"
+homepage = "https://mscribe.dev"
+repository = "https://github.com/jtwg/mscribe"
+license-file = "LICENSE.md"
+publish = false
+
+[package.metadata.mscribe]
+# The macOS bundle identifier. Never change it once released: macOS ties
+# settings, permissions and the App Store listing to it.
+bundle-id = "dev.mscribe.mscribe"
 
 [dependencies]
 anyhow = "1.0.105"
