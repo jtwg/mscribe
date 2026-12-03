@@ -3,6 +3,7 @@
 #![recursion_limit = "512"]
 
 mod app;
+mod disk;
 mod library;
 mod links;
 mod settings;
@@ -10,6 +11,7 @@ mod table_window;
 mod terminal_theme;
 mod theme_store;
 mod vim;
+mod watcher;
 
 use gpui_kit::*;
 

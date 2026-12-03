@@ -20,12 +20,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::disk::{self, DiskAction};
 use crate::library::{self, Node, NodeKind};
 use crate::links::{self, LinkTarget};
 use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
 use crate::terminal_theme::MarkdownPalette;
 use crate::theme_store::ThemeStore;
 use crate::vim::{Vim, history::History};
+use crate::watcher::{Change, Watcher};
 
 actions!(
     mscribe,
@@ -110,6 +112,13 @@ struct Folder {
     tree: Option<Node>,
 }
 
+/// Something another app did to the open file.
+enum DiskNotice {
+    /// Changed on disk while there were unsaved edits; holds the disk text.
+    Changed(String),
+    Deleted,
+}
+
 /// One visible row of the sidebar tree.
 struct Row {
     depth: usize,
@@ -126,7 +135,14 @@ pub struct MainWindow {
     folders: Vec<Folder>,
     expanded: HashSet<PathBuf>,
     file: Option<PathBuf>,
+    /// Whether the editor's text differs from the file on disk.
     dirty: bool,
+    /// The file's text as last loaded or saved; `None` when it isn't on disk
+    /// (a new document, or one deleted by another app).
+    disk_text: Option<String>,
+    /// A change made by another app that needs a decision.
+    disk_notice: Option<DiskNotice>,
+    watcher: Option<Watcher>,
     editor: Entity<EditorState>,
     themes: ThemeStore,
     palette: Option<MarkdownPalette>,
@@ -160,11 +176,7 @@ impl MainWindow {
         let mut subs = vec![cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
                 this.sync_preview(cx);
-                if !this.dirty {
-                    this.dirty = true;
-                    window.set_window_edited(true);
-                    cx.notify();
-                }
+                this.update_dirty(window, cx);
             }
         })];
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
@@ -181,6 +193,9 @@ impl MainWindow {
             expanded,
             file: None,
             dirty: false,
+            disk_text: None,
+            disk_notice: None,
+            watcher: None,
             editor,
             themes: ThemeStore::load(),
             palette: None,
@@ -199,6 +214,7 @@ impl MainWindow {
         };
         this.install_vim(window, cx);
         this.refresh_menus(cx);
+        this.start_watching(window, cx);
         for ix in 0..this.folders.len() {
             this.rescan(ix, cx);
         }
@@ -239,6 +255,7 @@ impl MainWindow {
             self.rescan(self.folders.len() - 1, cx);
         }
         self.save_settings();
+        self.refresh_watches();
         cx.notify();
     }
 
@@ -246,6 +263,7 @@ impl MainWindow {
         self.folders.retain(|f| f.path != path);
         self.settings.folders.retain(|p| p != path);
         self.save_settings();
+        self.refresh_watches();
         cx.notify();
     }
 
@@ -361,10 +379,13 @@ impl MainWindow {
                 window.set_window_title(&format!("{name} — mscribe"));
                 window.set_window_edited(false);
                 self.dirty = false;
+                self.disk_text = Some(self.editor.read(cx).value().to_string());
+                self.disk_notice = None;
                 self.status = None;
                 self.settings.last_file = Some(path.clone());
                 self.file = Some(path);
                 self.save_settings();
+                self.refresh_watches();
                 self.sync_preview(cx);
                 self.preview_scroll.set_offset(point(px(0.), px(0.)));
                 if let Some(anchor) = self.pending_anchor.take() {
@@ -377,6 +398,212 @@ impl MainWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Recompute whether there are unsaved changes: the editor's text
+    /// differs from the file on disk (or a new document has any text).
+    fn update_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        let dirty = match &self.disk_text {
+            Some(disk) => text.as_ref() != disk.as_str(),
+            None => self.file.is_some() || !text.is_empty(),
+        };
+        if dirty != self.dirty {
+            self.dirty = dirty;
+            window.set_window_edited(dirty);
+            cx.notify();
+        }
+    }
+
+    // ---- Changes on disk -------------------------------------------------
+
+    fn start_watching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        match Watcher::new(tx) {
+            Ok(w) => self.watcher = Some(w),
+            Err(err) => {
+                eprintln!("mscribe: not watching for changes on disk: {err}");
+                return;
+            }
+        }
+        self.refresh_watches();
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(change) = rx.next().await {
+                if this.update_in(cx, |this, window, cx| this.on_disk_change(change, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Watch every sidebar folder, and the open file's folder when it isn't
+    /// inside one of them.
+    fn refresh_watches(&mut self) {
+        let Some(watcher) = self.watcher.as_mut() else { return };
+        let mut wanted: std::collections::HashMap<PathBuf, bool> =
+            self.folders.iter().filter(|f| f.path.is_dir()).map(|f| (f.path.clone(), true)).collect();
+        if let Some(file) = &self.file
+            && !self.folders.iter().any(|f| file.starts_with(&f.path))
+            && let Some(dir) = file.parent()
+            && dir.is_dir()
+        {
+            wanted.insert(dir.to_path_buf(), false);
+        }
+        watcher.set(wanted);
+    }
+
+    fn on_disk_change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        // Sidebar: rescan folders where Markdown files or folders changed.
+        let relevant = |p: &PathBuf| library::is_markdown(p) || p.is_dir() || !p.exists();
+        for ix in 0..self.folders.len() {
+            let root = self.folders[ix].path.clone();
+            let hit = match &change {
+                Change::Everything => true,
+                Change::Paths(paths) => paths.iter().any(|p| p.starts_with(&root) && relevant(p)),
+            };
+            if hit {
+                self.rescan(ix, cx);
+            }
+        }
+
+        // The open file.
+        let Some(file) = self.file.clone() else { return };
+        let touched = match &change {
+            Change::Everything => true,
+            Change::Paths(paths) => {
+                let canonical = std::fs::canonicalize(&file).ok();
+                paths.iter().any(|p| *p == file || Some(p) == canonical.as_ref())
+            }
+        };
+        if !touched {
+            return;
+        }
+        let on_disk = std::fs::read_to_string(&file).ok();
+        let editor = self.editor.read(cx).value().to_string();
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match disk::check(on_disk, self.disk_text.as_deref().unwrap_or(""), &editor) {
+            DiskAction::Ignore => {}
+            DiskAction::InSync => {
+                self.disk_text = Some(editor);
+                self.disk_notice = None;
+                self.update_dirty(window, cx);
+            }
+            DiskAction::Reload(text) => {
+                self.apply_disk_text(text, window, cx);
+                self.status = Some(format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app").into());
+            }
+            DiskAction::Conflict(text) => self.disk_notice = Some(DiskNotice::Changed(text)),
+            DiskAction::Deleted => {
+                self.disk_text = None;
+                self.disk_notice = Some(DiskNotice::Deleted);
+                self.update_dirty(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Replace the editor's text with the version on disk, changing only
+    /// what differs so the cursor and scroll position stay put.
+    fn apply_disk_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.editor.read(cx).value().to_string();
+        let cursor = disk::shift_position(self.editor.read(cx).cursor(), &old, &text);
+        self.vim_head = disk::shift_position(self.vim_head, &old, &text);
+        let (range, with) = crate::vim::diff_edit(&old, &text);
+        self.disk_text = Some(text);
+        self.disk_notice = None;
+        self.editor.update(cx, |e, cx| {
+            e.set_selected_range(range, cx);
+            e.replace(with, window, cx);
+            e.set_selected_range(cursor..cursor, cx);
+        });
+        self.sync_preview(cx);
+        self.update_dirty(window, cx);
+    }
+
+    fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(DiskNotice::Changed(text)) = self.disk_notice.take() {
+            self.apply_disk_text(text, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Keep the editor's version; saving will overwrite the one on disk.
+    fn keep_my_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(DiskNotice::Changed(text)) = self.disk_notice.take() {
+            self.disk_text = Some(text);
+        }
+        self.update_dirty(window, cx);
+        cx.notify();
+    }
+
+    /// Close the document (asking about unsaved changes) and show the welcome screen.
+    fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_discard(window, cx, |this, window, cx| {
+            this.file = None;
+            this.disk_text = None;
+            this.disk_notice = None;
+            this.settings.last_file = None;
+            this.save_settings();
+            this.editor.update(cx, |e, cx| e.set_value("", window, cx));
+            this.dirty = false;
+            window.set_window_edited(false);
+            window.set_window_title("mscribe");
+            this.sync_preview(cx);
+            this.refresh_watches();
+            cx.notify();
+        });
+    }
+
+    fn render_disk_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let notice = self.disk_notice.as_ref()?;
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (message, primary, secondary): (String, Button, Button) = match notice {
+            DiskNotice::Changed(_) => (
+                format!("\u{201c}{name}\u{201d} was changed by another app, and you have unsaved edits."),
+                Button::new("disk-reload")
+                    .label("Reload from Disk")
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.reload_from_disk(window, cx))),
+                Button::new("disk-keep")
+                    .label("Keep My Version")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.keep_my_version(window, cx))),
+            ),
+            DiskNotice::Deleted => (
+                format!("\u{201c}{name}\u{201d} was deleted or moved by another app."),
+                Button::new("disk-recreate")
+                    .label("Save to Recreate")
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+                Button::new("disk-close")
+                    .label("Close Document")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.close_document(window, cx))),
+            ),
+        };
+        Some(
+            h_flex()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().warning)
+                .bg(cx.theme().warning.opacity(0.12))
+                .child(div().flex_1().text_sm().child(message))
+                .child(secondary)
+                .child(primary),
+        )
     }
 
     /// Send the editor's text to the preview.
@@ -487,11 +714,14 @@ impl MainWindow {
         let text = self.editor.read(cx).value();
         match std::fs::write(&path, text.as_bytes()) {
             Ok(()) => {
+                self.disk_text = Some(text.to_string());
+                self.disk_notice = None;
                 self.dirty = false;
                 window.set_window_edited(false);
                 self.status = None;
                 self.settings.last_file = Some(path.clone());
                 self.save_settings();
+                self.refresh_watches();
                 // A new file may belong in a sidebar folder.
                 for ix in 0..self.folders.len() {
                     if path.starts_with(&self.folders[ix].path) {
@@ -1088,7 +1318,14 @@ impl Render for MainWindow {
                     .flex_1()
                     .min_h_0()
                     .when(self.settings.sidebar_visible, |d| d.child(self.render_sidebar(cx)))
-                    .child(div().flex_1().min_w_0().h_full().child(body)),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .children(self.render_disk_notice(cx))
+                            .child(div().flex_1().min_h_0().child(body)),
+                    ),
             )
             .child(
                 h_flex()
