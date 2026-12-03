@@ -86,6 +86,7 @@ impl TerminalTheme {
     }
 
     /// Every `.terminal` file in `dir` that loads, sorted by name.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load_dir(dir: &Path) -> Vec<Self> {
         let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
         let mut themes: Vec<Self> = entries

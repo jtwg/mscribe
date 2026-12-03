@@ -1,0 +1,882 @@
+//! The main mscribe window: folder sidebar, editor, live preview.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::base::{Selectable as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::text::{TableData, TextView, TextViewStyle};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, h_resizable,
+    resizable_panel,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::library::{self, Node, NodeKind};
+use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
+use crate::terminal_theme::MarkdownPalette;
+use crate::theme_store::ThemeStore;
+
+actions!(
+    mscribe,
+    [
+        AddFolder,
+        OpenFile,
+        Save,
+        ImportTheme,
+        ToggleSidebar,
+        ShowEdit,
+        ShowSplit,
+        ShowRead,
+        ToggleEditRead,
+        Wider,
+        Narrower,
+        Quit,
+    ]
+);
+
+impl ReadingWidth {
+    fn max(self) -> Option<Pixels> {
+        match self {
+            ReadingWidth::Readable => Some(px(720.)),
+            ReadingWidth::Wide => Some(px(1120.)),
+            ReadingWidth::Full => None,
+        }
+    }
+}
+
+/// A folder in the sidebar and its scanned contents.
+struct Folder {
+    path: PathBuf,
+    /// `None` while the first scan is running.
+    tree: Option<Node>,
+}
+
+/// One visible row of the sidebar tree.
+struct Row {
+    depth: usize,
+    name: String,
+    path: PathBuf,
+    kind: NodeKind,
+    is_root: bool,
+    expanded: bool,
+    count: usize,
+}
+
+pub struct MainWindow {
+    settings: Settings,
+    folders: Vec<Folder>,
+    expanded: HashSet<PathBuf>,
+    file: Option<PathBuf>,
+    dirty: bool,
+    editor: Entity<EditorState>,
+    themes: ThemeStore,
+    palette: Option<MarkdownPalette>,
+    /// A short message for the status bar, e.g. a save error.
+    status: Option<SharedString>,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MainWindow {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::load();
+        let editor = cx.new(|cx| EditorState::new(window, cx).language("markdown").soft_wrap(true));
+        let mut subs = vec![cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Change = event
+                && !this.dirty
+            {
+                this.dirty = true;
+                window.set_window_edited(true);
+                cx.notify();
+            }
+        })];
+        subs.push(cx.observe_window_appearance(window, |this, window, cx| {
+            if this.settings.theme == ThemeChoice::System {
+                this.apply_theme(window, cx);
+            }
+        }));
+
+        let expanded = settings.folders.iter().cloned().collect();
+        let folders = settings.folders.iter().map(|p| Folder { path: p.clone(), tree: None }).collect();
+        let mut this = Self {
+            settings,
+            folders,
+            expanded,
+            file: None,
+            dirty: false,
+            editor,
+            themes: ThemeStore::load(),
+            palette: None,
+            status: None,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: subs,
+        };
+        for ix in 0..this.folders.len() {
+            this.rescan(ix, cx);
+        }
+        this.apply_theme(window, cx);
+        if let Some(path) = this.settings.last_file.clone().filter(|p| p.exists()) {
+            this.load_file(path, window, cx);
+        }
+        this.install_close_guard(window, cx);
+        this.focus_handle.focus(window, cx);
+        this
+    }
+
+    // ---- Folders ---------------------------------------------------------
+
+    fn add_folder(&mut self, _: &AddFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            this.update(cx, |this, cx| {
+                for path in paths {
+                    if this.folders.iter().any(|f| f.path == path) {
+                        continue;
+                    }
+                    this.expanded.insert(path.clone());
+                    this.settings.folders.push(path.clone());
+                    this.folders.push(Folder { path, tree: None });
+                    this.rescan(this.folders.len() - 1, cx);
+                }
+                this.save_settings();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.folders.retain(|f| f.path != path);
+        self.settings.folders.retain(|p| p != path);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Scan a folder on a background thread.
+    fn rescan(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let path = self.folders[ix].path.clone();
+        let scan_path = path.clone();
+        let task = cx.background_executor().spawn(async move { library::scan(&scan_path) });
+        cx.spawn(async move |this, cx| {
+            let tree = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(folder) = this.folders.iter_mut().find(|f| f.path == path) {
+                    folder.tree = Some(tree);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        fn walk(node: &Node, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Row>) {
+            for child in &node.children {
+                let is_open = expanded.contains(&child.path);
+                out.push(Row {
+                    depth,
+                    name: child.name.clone(),
+                    path: child.path.clone(),
+                    kind: child.kind.clone(),
+                    is_root: false,
+                    expanded: is_open,
+                    count: child.file_count(),
+                });
+                if child.kind == NodeKind::Folder && is_open {
+                    walk(child, depth + 1, expanded, out);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for folder in &self.folders {
+            let is_open = self.expanded.contains(&folder.path);
+            rows.push(Row {
+                depth: 0,
+                name: folder
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| folder.path.display().to_string()),
+                path: folder.path.clone(),
+                kind: NodeKind::Folder,
+                is_root: true,
+                expanded: is_open,
+                count: folder.tree.as_ref().map(Node::file_count).unwrap_or(0),
+            });
+            if is_open && let Some(tree) = &folder.tree {
+                walk(tree, 1, &self.expanded, &mut rows);
+            }
+        }
+        rows
+    }
+
+    fn click_row(&mut self, path: PathBuf, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            NodeKind::Folder => {
+                if !self.expanded.remove(&path) {
+                    self.expanded.insert(path);
+                }
+                cx.notify();
+            }
+            NodeKind::File => self.open_path(path, window, cx),
+        }
+    }
+
+    // ---- Files -----------------------------------------------------------
+
+    fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = rx.await else { return };
+            let Some(path) = paths.pop() else { return };
+            this.update_in(cx, |this, window, cx| this.open_path(path, window, cx)).ok();
+        }).detach();
+    }
+
+    /// Open `path`, first asking about unsaved changes.
+    fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file.as_ref() == Some(&path) {
+            return;
+        }
+        self.confirm_discard(window, cx, move |this, window, cx| this.load_file(path, window, cx));
+    }
+
+    fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                window.set_window_title(&format!("{name} — mscribe"));
+                window.set_window_edited(false);
+                self.dirty = false;
+                self.status = None;
+                self.settings.last_file = Some(path.clone());
+                self.file = Some(path);
+                self.save_settings();
+            }
+            Err(err) => self.status = Some(format!("Couldn't open {}: {err}", path.display()).into()),
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(window, cx, |_, _, _| {});
+    }
+
+    /// Save, asking for a location if the document has never been saved,
+    /// then run `then` if the save succeeded.
+    fn save_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(path) = self.file.clone() else {
+            let dir = self
+                .folders
+                .first()
+                .map(|f| f.path.clone())
+                .unwrap_or_else(|| crate::settings::app_dir().join("../../../Documents"));
+            let rx = cx.prompt_for_new_path(&dir, Some("Untitled.md"));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(path))) = rx.await else { return };
+                this.update_in(cx, |this, window, cx| {
+                    this.file = Some(path);
+                    this.save_then(window, cx, then);
+                })
+                .ok();
+            }).detach();
+            return;
+        };
+        let text = self.editor.read(cx).value();
+        match std::fs::write(&path, text.as_bytes()) {
+            Ok(()) => {
+                self.dirty = false;
+                window.set_window_edited(false);
+                self.status = None;
+                self.settings.last_file = Some(path.clone());
+                self.save_settings();
+                // A new file may belong in a sidebar folder.
+                for ix in 0..self.folders.len() {
+                    if path.starts_with(&self.folders[ix].path) {
+                        self.rescan(ix, cx);
+                    }
+                }
+                cx.notify();
+                then(self, window, cx);
+            }
+            Err(err) => {
+                self.status = Some(format!("Couldn't save {}: {err}", path.display()).into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Run `then` now if there are no unsaved changes; otherwise ask first
+    /// (Save / Don't Save / Cancel).
+    fn confirm_discard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if !self.dirty {
+            then(self, window, cx);
+            return;
+        }
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into());
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            &format!("Save changes to \u{201c}{name}\u{201d}?"),
+            Some("Your changes will be lost if you don't save them."),
+            &["Save", "Don't Save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| match answer {
+                0 => this.save_then(window, cx, then),
+                1 => {
+                    this.dirty = false;
+                    window.set_window_edited(false);
+                    then(this, window, cx);
+                }
+                _ => {}
+            })
+            .ok();
+        }).detach();
+    }
+
+    /// Ask before the window closes with unsaved changes.
+    fn install_close_guard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let Some(view) = view.upgrade() else { return true };
+            if !view.read(cx).dirty {
+                return true;
+            }
+            view.update(cx, |this, cx| {
+                this.confirm_discard(window, cx, |_, window, _| window.remove_window());
+            });
+            false
+        });
+    }
+
+    fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_discard(window, cx, |_, _, cx| cx.quit());
+    }
+
+    // ---- Layout ----------------------------------------------------------
+
+    fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.settings.layout = layout;
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn set_width(&mut self, width: ReadingWidth, cx: &mut Context<Self>) {
+        self.settings.width = width;
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn step_width(&mut self, wider: bool, cx: &mut Context<Self>) {
+        use ReadingWidth::*;
+        let order = [Readable, Wide, Full];
+        let ix = order.iter().position(|w| *w == self.settings.width).unwrap_or(0);
+        let next = if wider { order[(ix + 1).min(2)] } else { order[ix.saturating_sub(1)] };
+        self.set_width(next, cx);
+    }
+
+    // ---- Themes ----------------------------------------------------------
+
+    fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.theme = choice;
+        self.save_settings();
+        self.apply_theme(window, cx);
+    }
+
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let imported = match &self.settings.theme {
+            ThemeChoice::Imported(id) => self.themes.get(id),
+            _ => None,
+        };
+        if let Some(t) = imported {
+            let palette = MarkdownPalette::from_terminal(&t.theme, self.settings.raise_contrast);
+            match serde_json::from_value::<ThemeConfig>(palette.to_theme_json()) {
+                Ok(config) => {
+                    let config = Rc::new(config);
+                    Theme::update(cx, |theme| theme.apply_config(&config));
+                    self.palette = Some(palette);
+                    cx.notify();
+                    return;
+                }
+                Err(err) => self.status = Some(format!("Couldn't use theme {}: {err}", t.theme.name).into()),
+            }
+        }
+
+        // Built-in Light or Dark.
+        self.palette = None;
+        let dark = match self.settings.theme {
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+            _ => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        };
+        let registry = ThemeRegistry::global(cx);
+        let (light, dark_cfg) = (registry.default_light_theme().clone(), registry.default_dark_theme().clone());
+        Theme::update(cx, |theme| {
+            theme.light_theme = light;
+            theme.dark_theme = dark_cfg;
+        });
+        Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
+        cx.notify();
+    }
+
+    fn import_theme(&mut self, _: &ImportTheme, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let (ok, errors) = this.themes.import(&paths);
+                this.status = Some(match (ok.len(), errors.first()) {
+                    (_, Some(err)) => format!("Imported {} theme(s); {} failed: {err}", ok.len(), errors.len()).into(),
+                    (n, None) => format!("Imported {n} theme(s)").into(),
+                });
+                if let Some(id) = ok.into_iter().next() {
+                    this.set_theme(ThemeChoice::Imported(id), window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        }).detach();
+    }
+
+    fn theme_label(&self) -> SharedString {
+        match (&self.settings.theme, &self.palette) {
+            (_, Some(p)) => p.name.clone().into(),
+            (ThemeChoice::Light, _) => "Light".into(),
+            (ThemeChoice::Dark, _) => "Dark".into(),
+            _ => "System".into(),
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(err) = self.settings.save() {
+            self.status = Some(format!("Couldn't save settings: {err:#}").into());
+        }
+    }
+
+    // ---- Rendering -------------------------------------------------------
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, muted, active_bg, hover_bg) =
+            (theme.sidebar_foreground, theme.muted_foreground, theme.sidebar_accent, theme.secondary_hover);
+        let current = self.file.clone();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+
+        let rows = self.rows().into_iter().enumerate().map(|(ix, row)| {
+            let is_current = current.as_ref() == Some(&row.path);
+            let (path, kind) = (row.path.clone(), row.kind.clone());
+            let chevron = match (&row.kind, row.expanded) {
+                (NodeKind::Folder, true) => "▾",
+                (NodeKind::Folder, false) => "▸",
+                (NodeKind::File, _) => "",
+            };
+            let subtitle = row.is_root.then(|| match &home {
+                Some(h) if row.path.starts_with(h) => {
+                    format!("~/{}", row.path.strip_prefix(h).unwrap().display())
+                }
+                _ => row.path.display().to_string(),
+            });
+            let remove_path = row.path.clone();
+            h_flex()
+                .id(("row", ix))
+                .w_full()
+                .gap_1()
+                .pl(px(8. + row.depth as f32 * 14.))
+                .pr_2()
+                .py(px(3.))
+                .rounded_md()
+                .when(row.is_root, |d| d.mt_2())
+                .when(is_current, |d| d.bg(active_bg))
+                .when(!is_current, |d| d.hover(|s| s.bg(hover_bg)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| this.click_row(path.clone(), kind.clone(), window, cx)))
+                .child(div().w(px(12.)).text_xs().text_color(muted).child(chevron))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .when(row.is_root, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(row.name.clone()),
+                        )
+                        .children(subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(s))),
+                )
+                .when(row.kind == NodeKind::Folder && (!row.expanded || row.is_root), |d| {
+                    d.child(div().text_xs().text_color(muted).child(row.count.to_string()))
+                })
+                .when(row.is_root, |d| {
+                    d.child(
+                        Button::new(("remove", ix))
+                            .label("×")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Remove from sidebar (files are not touched)")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_folder(&remove_path, cx);
+                            })),
+                    )
+                })
+        });
+
+        v_flex()
+            .h_full()
+            .w(px(272.))
+            .flex_none()
+            .bg(theme.sidebar)
+            .text_color(fg)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                h_flex()
+                    .px_4()
+                    .pt_3()
+                    .justify_between()
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("FOLDERS"))
+                    .child(
+                        Button::new("add-folder-icon")
+                            .label("+")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Add Folder… (⇧⌘O)")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("tree")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_2()
+                    .children(rows)
+                    .when(self.folders.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .p_3()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("Add any folder on your Mac. mscribe shows the Markdown files inside it and never moves or copies them."),
+                        )
+                    }),
+            )
+            .child(
+                div().p_3().border_t_1().border_color(theme.sidebar_border).child(
+                    Button::new("add-folder")
+                        .label("Add Folder…")
+                        .small()
+                        .outline()
+                        .w_full()
+                        .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
+                ),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = self.settings.layout;
+        let width = self.settings.width;
+        let view = cx.entity().downgrade();
+        let choice = self.settings.theme.clone();
+        let imported: Vec<(String, String)> =
+            self.themes.themes.iter().map(|t| (t.id.clone(), t.theme.name.clone())).collect();
+        let raise = self.settings.raise_contrast;
+
+        h_flex()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar)
+            .child(
+                Button::new("sidebar")
+                    .label("☰")
+                    .small()
+                    .ghost()
+                    .tooltip("Show or hide folders (⌃⌘S)")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                ButtonGroup::new("layout")
+                    .outline()
+                    .small()
+                    .child(Button::new("edit").label("Edit").selected(layout == Layout::Edit))
+                    .child(Button::new("split").label("Split").selected(layout == Layout::Split))
+                    .child(Button::new("read").label("Read").selected(layout == Layout::Read))
+                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                        let l = match clicks.first() {
+                            Some(0) => Layout::Edit,
+                            Some(2) => Layout::Read,
+                            _ => Layout::Split,
+                        };
+                        this.set_layout(l, cx);
+                    })),
+            )
+            .child(
+                ButtonGroup::new("width")
+                    .outline()
+                    .small()
+                    .child(Button::new("readable").label("Readable").selected(width == ReadingWidth::Readable))
+                    .child(Button::new("wide").label("Wide").selected(width == ReadingWidth::Wide))
+                    .child(Button::new("full").label("Full").selected(width == ReadingWidth::Full))
+                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                        let w = match clicks.first() {
+                            Some(1) => ReadingWidth::Wide,
+                            Some(2) => ReadingWidth::Full,
+                            _ => ReadingWidth::Readable,
+                        };
+                        this.set_width(w, cx);
+                    })),
+            )
+            .child(
+                Button::new("theme")
+                    .label(format!("Theme: {} ▾", self.theme_label()))
+                    .small()
+                    .outline()
+                    .dropdown_menu(move |mut menu, _, _| {
+                        let item = |label: String, checked: bool, pick: ThemeChoice| {
+                            let view = view.clone();
+                            PopupMenuItem::new(label).checked(checked).on_click(move |_, window, cx| {
+                                let pick = pick.clone();
+                                view.update(cx, |this, cx| this.set_theme(pick, window, cx)).ok();
+                            })
+                        };
+                        menu = menu
+                            .item(item("Match System".into(), choice == ThemeChoice::System, ThemeChoice::System))
+                            .item(item("Light".into(), choice == ThemeChoice::Light, ThemeChoice::Light))
+                            .item(item("Dark".into(), choice == ThemeChoice::Dark, ThemeChoice::Dark));
+                        if !imported.is_empty() {
+                            menu = menu.separator().label("Imported");
+                            for (id, name) in &imported {
+                                let checked = choice == ThemeChoice::Imported(id.clone());
+                                menu = menu.item(item(name.clone(), checked, ThemeChoice::Imported(id.clone())));
+                            }
+                        }
+                        let view_contrast = view.clone();
+                        let view_import = view.clone();
+                        menu.separator()
+                            .item(PopupMenuItem::new("Brighten Dim Theme Text").checked(raise).on_click(
+                                move |_, window, cx| {
+                                    view_contrast
+                                        .update(cx, |this, cx| {
+                                            this.settings.raise_contrast = !this.settings.raise_contrast;
+                                            this.save_settings();
+                                            this.apply_theme(window, cx);
+                                        })
+                                        .ok();
+                                },
+                            ))
+                            .item(PopupMenuItem::new("Import Terminal Theme…").on_click(move |_, window, cx| {
+                                view_import.update(cx, |this, cx| this.import_theme(&ImportTheme, window, cx)).ok();
+                            }))
+                    }),
+            )
+    }
+
+    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = self.editor.read(cx).value();
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(Overflow::Scroll);
+        let muted = cx.theme().muted_foreground;
+
+        let column = div()
+            .w_full()
+            .mx_auto()
+            .px_10()
+            .py_8()
+            .when_some(self.settings.width.max(), |d, w| d.max_w(w))
+            .child(
+                TextView::markdown("preview", source)
+                    .style(TextViewStyle::default().table(table))
+                    .selectable(true)
+                    .table_actions(move |table: &TableData, _, _| {
+                        let table = table.clone();
+                        let info = format!(
+                            "{} columns · {} rows · scroll sideways if cut off",
+                            table.headers.len(),
+                            table.rows.len()
+                        );
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_xs().text_color(muted).child(info))
+                            .child(
+                                Button::new("pop-out")
+                                    .label("Open in Window ↗")
+                                    .xsmall()
+                                    .outline()
+                                    .on_click(move |_, _, cx| crate::table_window::open(table.clone(), cx)),
+                            )
+                    }),
+            );
+
+        div().id("preview-scroll").size_full().overflow_y_scroll().child(column)
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("No document open"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Pick a file in the sidebar, open one with ⌘O, or add a folder with ⇧⌘O."),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("welcome-add")
+                            .label("Add Folder…")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
+                    )
+                    .child(
+                        Button::new("welcome-open")
+                            .label("Open File…")
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_file(&OpenFile, window, cx))),
+                    ),
+            )
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings.sidebar_visible = !self.settings.sidebar_visible;
+        self.save_settings();
+        cx.notify();
+    }
+}
+
+impl Focusable for MainWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = div().size_full().child(Editor::new(&self.editor).h_full().bordered(false));
+        let body: AnyElement = if self.file.is_none() && !self.dirty {
+            self.render_welcome(cx).into_any_element()
+        } else {
+            match self.settings.layout {
+                Layout::Edit => editor.into_any_element(),
+                Layout::Read => self.render_preview(cx).into_any_element(),
+                Layout::Split => h_resizable("split")
+                    .child(resizable_panel().child(editor))
+                    .child(resizable_panel().child(self.render_preview(cx)))
+                    .into_any_element(),
+            }
+        };
+
+        let file_label = match &self.file {
+            Some(p) => p.display().to_string(),
+            None => "Untitled".into(),
+        };
+        let theme_note = self.palette.as_ref().filter(|p| p.original_text_contrast < 4.5).map(|p| {
+            if p.text_brightened {
+                format!("{}: dim text ({:.1}:1) brightened", p.name, p.original_text_contrast)
+            } else {
+                format!("{}: dim text ({:.1}:1)", p.name, p.original_text_contrast)
+            }
+        });
+
+        v_flex()
+            .id("main")
+            .key_context("MscribeWindow")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::add_folder))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::import_theme))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &ShowEdit, _, cx| this.set_layout(Layout::Edit, cx)))
+            .on_action(cx.listener(|this, _: &ShowSplit, _, cx| this.set_layout(Layout::Split, cx)))
+            .on_action(cx.listener(|this, _: &ShowRead, _, cx| this.set_layout(Layout::Read, cx)))
+            .on_action(cx.listener(|this, _: &ToggleEditRead, _, cx| {
+                let next = if this.settings.layout == Layout::Edit { Layout::Read } else { Layout::Edit };
+                this.set_layout(next, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Wider, _, cx| this.step_width(true, cx)))
+            .on_action(cx.listener(|this, _: &Narrower, _, cx| this.step_width(false, cx)))
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_toolbar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.settings.sidebar_visible, |d| d.child(self.render_sidebar(cx)))
+                    .child(div().flex_1().min_w_0().h_full().child(body)),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().status_bar)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().truncate().child(file_label))
+                    .when(self.dirty, |d| d.child("Edited"))
+                    .child(div().flex_1())
+                    .children(self.status.clone().map(|s| div().text_color(cx.theme().danger).child(s)))
+                    .children(theme_note),
+            )
+    }
+}

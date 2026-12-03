@@ -4139,6 +4139,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "plist",
+ "serde",
  "serde_json",
 ]
 

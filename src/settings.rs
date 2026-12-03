@@ -1,0 +1,126 @@
+//! Settings that persist between launches, stored as JSON in
+//! `~/Library/Application Support/mscribe/settings.json`.
+
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    Edit,
+    #[default]
+    Split,
+    Read,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadingWidth {
+    #[default]
+    Readable,
+    Wide,
+    Full,
+}
+
+/// Which color theme to use.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    /// Built-in Light or Dark, following the macOS appearance.
+    #[default]
+    System,
+    Light,
+    Dark,
+    /// An imported Terminal theme, by its id in the theme store.
+    Imported(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Folders added to the sidebar, in the order they were added.
+    pub folders: Vec<PathBuf>,
+    pub theme: ThemeChoice,
+    /// Brighten imported themes whose text is too dim to read comfortably.
+    pub raise_contrast: bool,
+    pub layout: Layout,
+    pub width: ReadingWidth,
+    pub sidebar_visible: bool,
+    /// The file open when mscribe last quit.
+    pub last_file: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            theme: ThemeChoice::System,
+            raise_contrast: true,
+            layout: Layout::Split,
+            width: ReadingWidth::Readable,
+            sidebar_visible: true,
+            last_file: None,
+        }
+    }
+}
+
+/// `~/Library/Application Support/mscribe`.
+pub fn app_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    home.join("Library/Application Support/mscribe")
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        app_dir().join("settings.json")
+    }
+
+    /// Load saved settings; missing or unreadable settings fall back to defaults.
+    pub fn load() -> Self {
+        let path = Self::path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
+                eprintln!("ignoring unreadable {}: {err}", path.display());
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path();
+        std::fs::create_dir_all(app_dir()).context("creating settings folder")?;
+        let text = serde_json::to_string_pretty(self)?;
+        // Write then rename, so a crash mid-write never leaves half a file.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_through_json() {
+        let mut s = Settings::default();
+        s.folders.push(PathBuf::from("/tmp/notes"));
+        s.theme = ThemeChoice::Imported("gruvbox".into());
+        s.layout = Layout::Read;
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.folders, s.folders);
+        assert_eq!(back.theme, s.theme);
+        assert_eq!(back.layout, Layout::Read);
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"folders": ["/a"]}"#).unwrap();
+        assert_eq!(s.folders, vec![PathBuf::from("/a")]);
+        assert!(s.raise_contrast);
+        assert!(s.sidebar_visible);
+        assert_eq!(s.theme, ThemeChoice::System);
+    }
+}
