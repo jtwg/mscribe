@@ -13,19 +13,64 @@ A Markdown reader and editor for macOS.
 
 mscribe is written in Rust with [GPUI Kit](https://gpui-kit.com).
 
-## Building from source
+## Installing
 
-Requirements: macOS, Xcode (for the Metal shader compiler) and
-[Rust](https://rustup.rs). The Rust version is pinned in `rust-toolchain.toml`
-and installed automatically by `rustup`.
+mscribe is currently installed by building it from source. It takes a few
+minutes and installs a normal Mac app in your Applications folder.
+
+### 1. Install the tools (once)
+
+- **Xcode**, from the App Store. Open it once and accept the license. mscribe
+  needs Xcode's Metal compiler to build its graphics; the smaller Command Line
+  Tools alone are not enough. If the build later reports a missing Metal
+  toolchain, run `xcodebuild -downloadComponent MetalToolchain`.
+- **Rust**: follow the one-line installer at [rustup.rs](https://rustup.rs).
+  mscribe pins the Rust version it needs (in `rust-toolchain.toml`), and `rustup`
+  downloads it automatically the first time you build.
+
+### 2. Build and install
 
 ```sh
 git clone https://github.com/jtwg/mscribe.git
 cd mscribe
-cargo run --release
+./scripts/install.sh
 ```
 
-Run the tests with `cargo test`.
+This builds `mscribe.app` and installs it in `~/Applications`. Open it from
+Launchpad, Spotlight or that folder, and keep it in the Dock if you like. Because
+you built it yourself, macOS opens it without any security warning.
+
+Options: `--dest /Applications` installs for all users of the Mac, and
+`--no-install` only builds `dist/mscribe.app`.
+
+### 3. Open Markdown files with mscribe (optional)
+
+To make mscribe the app that opens `.md` files when you double-click them:
+select any `.md` file in Finder, choose **File → Get Info**, pick **mscribe** under
+**Open with**, and click **Change All…**.
+
+You can also drop a file onto mscribe's Dock icon to open it, or drop a folder
+to add it to the sidebar.
+
+### Updating
+
+```sh
+cd mscribe
+git pull
+./scripts/install.sh
+```
+
+### Uninstalling
+
+Delete `mscribe.app` from `~/Applications`. Your settings and imported themes are
+in `~/Library/Application Support/mscribe`; delete that folder too to remove
+everything. mscribe never changes your Markdown files or folders on its own.
+
+### For developers
+
+`cargo run` starts a debug build from the source folder (`cargo run -- notes.md`
+opens a file), and `cargo test` runs the tests. Run these from inside the cloned
+folder, so the pinned Rust version is used.
 
 ## License
 

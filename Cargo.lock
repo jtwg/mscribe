@@ -4137,6 +4137,7 @@ name = "mscribe"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "gpui-kit",
  "plist",
  "regex",

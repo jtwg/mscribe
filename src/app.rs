@@ -222,22 +222,24 @@ impl MainWindow {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
-            this.update(cx, |this, cx| {
-                for path in paths {
-                    if this.folders.iter().any(|f| f.path == path) {
-                        continue;
-                    }
-                    this.expanded.insert(path.clone());
-                    this.settings.folders.push(path.clone());
-                    this.folders.push(Folder { path, tree: None });
-                    this.rescan(this.folders.len() - 1, cx);
-                }
-                this.save_settings();
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.add_folder_paths(paths, cx)).ok();
         })
         .detach();
+    }
+
+    /// Add folders to the sidebar, skipping any already there.
+    pub(crate) fn add_folder_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            if self.folders.iter().any(|f| f.path == path) {
+                continue;
+            }
+            self.expanded.insert(path.clone());
+            self.settings.folders.push(path.clone());
+            self.folders.push(Folder { path, tree: None });
+            self.rescan(self.folders.len() - 1, cx);
+        }
+        self.save_settings();
+        cx.notify();
     }
 
     fn remove_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -335,7 +337,7 @@ impl MainWindow {
     }
 
     /// Open `path`, first asking about unsaved changes.
-    fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.file.as_ref() == Some(&path) {
             return;
         }

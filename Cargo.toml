@@ -16,6 +16,7 @@ bundle-id = "dev.mscribe.mscribe"
 
 [dependencies]
 anyhow = "1.0.105"
+futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
 gpui-kit = { version = "0.12.0", features = ["tree-sitter-markdown", "tree-sitter-markdown-inline", "tree-sitter-rust"] }
 plist = "1.10.5"
 regex = "1.13.2"
