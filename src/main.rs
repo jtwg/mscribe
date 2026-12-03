@@ -8,13 +8,13 @@ mod settings;
 mod table_window;
 mod terminal_theme;
 mod theme_store;
+mod vim;
 
-use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
 use app::{
-    AddFolder, ImportTheme, MainWindow, Narrower, OpenFile, Quit, Save, ShowEdit, ShowRead, ShowSplit,
-    ToggleEditRead, ToggleSidebar, Wider,
+    AddFolder, MainWindow, Narrower, OpenFile, Quit, Save, ShowEdit, ShowRead, ShowSplit, ToggleEditRead,
+    ToggleSidebar, Wider,
 };
 
 fn main() {
@@ -35,37 +35,7 @@ fn main() {
             KeyBinding::new("cmd--", Narrower, None),
         ]);
 
-        cx.set_menus([
-            Menu::new("mscribe").items([MenuItem::action("Quit mscribe", Quit)]),
-            Menu::new("File").items([
-                MenuItem::action("Open…", OpenFile),
-                MenuItem::action("Add Folder…", AddFolder),
-                MenuItem::separator(),
-                MenuItem::action("Save", Save),
-                MenuItem::separator(),
-                MenuItem::action("Import Terminal Theme…", ImportTheme),
-            ]),
-            Menu::new("Edit").items([
-                MenuItem::action("Undo", Undo),
-                MenuItem::action("Redo", Redo),
-                MenuItem::separator(),
-                MenuItem::action("Cut", Cut),
-                MenuItem::action("Copy", Copy),
-                MenuItem::action("Paste", Paste),
-                MenuItem::action("Select All", SelectAll),
-            ]),
-            Menu::new("View").items([
-                MenuItem::action("Edit", ShowEdit),
-                MenuItem::action("Split", ShowSplit),
-                MenuItem::action("Read", ShowRead),
-                MenuItem::action("Toggle Edit / Read", ToggleEditRead),
-                MenuItem::separator(),
-                MenuItem::action("Wider Reading Width", Wider),
-                MenuItem::action("Narrower Reading Width", Narrower),
-                MenuItem::separator(),
-                MenuItem::action("Show / Hide Folders", ToggleSidebar),
-            ]),
-        ]);
+        // Menus are built by the main window, from its settings.
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(900.)), cx))),

@@ -47,6 +47,8 @@ pub struct Settings {
     pub sidebar_visible: bool,
     /// The file open when mscribe last quit.
     pub last_file: Option<PathBuf>,
+    /// Vim keys in the editor.
+    pub vim_enabled: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             width: ReadingWidth::Readable,
             sidebar_visible: true,
             last_file: None,
+            vim_enabled: false,
         }
     }
 }

@@ -1,12 +1,16 @@
 //! The main mscribe window: folder sidebar, editor, live preview.
 
+mod vim_adapter;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{
+    Copy, Cut, Editor, EditorState, InputEvent, Paste, RangeDecorationCollection, Redo, SelectAll, Undo,
+};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TableData, TextView, TextViewStyle};
 use gpui_kit::component::{
@@ -20,6 +24,7 @@ use crate::library::{self, Node, NodeKind};
 use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
 use crate::terminal_theme::MarkdownPalette;
 use crate::theme_store::ThemeStore;
+use crate::vim::{Vim, history::History};
 
 actions!(
     mscribe,
@@ -35,9 +40,57 @@ actions!(
         ToggleEditRead,
         Wider,
         Narrower,
+        WidthReadable,
+        WidthWide,
+        WidthFull,
+        ToggleVim,
         Quit,
     ]
 );
+
+/// The menu bar, with checkmarks reflecting the current settings.
+pub fn build_menus(settings: &Settings) -> Vec<Menu> {
+    let check = |name: &str, action: Box<dyn Action>, on: bool| {
+        MenuItem::Action { name: name.to_string().into(), action, os_action: None, checked: on, disabled: false }
+    };
+    let layout = settings.layout;
+    let width = settings.width;
+    vec![
+        Menu::new("mscribe").items([MenuItem::action("Quit mscribe", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Open…", OpenFile),
+            MenuItem::action("Add Folder…", AddFolder),
+            MenuItem::separator(),
+            MenuItem::action("Save", Save),
+            MenuItem::separator(),
+            MenuItem::action("Import Terminal Theme…", ImportTheme),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::separator(),
+            MenuItem::action("Cut", Cut),
+            MenuItem::action("Copy", Copy),
+            MenuItem::action("Paste", Paste),
+            MenuItem::action("Select All", SelectAll),
+        ]),
+        Menu::new("View").items([
+            check("Edit", Box::new(ShowEdit), layout == Layout::Edit),
+            check("Split", Box::new(ShowSplit), layout == Layout::Split),
+            check("Read", Box::new(ShowRead), layout == Layout::Read),
+            MenuItem::action("Toggle Edit / Read", ToggleEditRead),
+            MenuItem::separator(),
+            check("Readable Width", Box::new(WidthReadable), width == ReadingWidth::Readable),
+            check("Wide", Box::new(WidthWide), width == ReadingWidth::Wide),
+            check("Full Width", Box::new(WidthFull), width == ReadingWidth::Full),
+            MenuItem::action("Wider", Wider),
+            MenuItem::action("Narrower", Narrower),
+            MenuItem::separator(),
+            check("Show Folders", Box::new(ToggleSidebar), settings.sidebar_visible),
+            check("Vim Mode", Box::new(ToggleVim), settings.vim_enabled),
+        ]),
+    ]
+}
 
 impl ReadingWidth {
     fn max(self) -> Option<Pixels> {
@@ -79,7 +132,16 @@ pub struct MainWindow {
     /// A short message for the status bar, e.g. a save error.
     status: Option<SharedString>,
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    vim: Vim,
+    /// Vim's cursor in Visual modes, where the editor's caret sits at the
+    /// selection edge instead.
+    vim_head: usize,
+    vim_message: Option<SharedString>,
+    block_cursor: Option<RangeDecorationCollection>,
+    block_cursor_at: Option<std::ops::Range<usize>>,
+    /// Undo history while Vim is on: one step per Vim change.
+    vim_undo: History,
+    subscriptions: Vec<Subscription>,
 }
 
 impl MainWindow {
@@ -114,8 +176,16 @@ impl MainWindow {
             palette: None,
             status: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: subs,
+            vim: vim_adapter::new_vim(),
+            vim_head: 0,
+            vim_message: None,
+            block_cursor: None,
+            block_cursor_at: None,
+            vim_undo: History::default(),
+            subscriptions: subs,
         };
+        this.install_vim(window, cx);
+        this.refresh_menus(cx);
         for ix in 0..this.folders.len() {
             this.rescan(ix, cx);
         }
@@ -263,6 +333,15 @@ impl MainWindow {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+                // A new document starts in Normal mode; command history carries over.
+                let (ex, search) = (std::mem::take(&mut self.vim.ex_history), std::mem::take(&mut self.vim.search_history));
+                self.vim = Vim::default();
+                self.vim.ex_history = ex;
+                self.vim.search_history = search;
+                self.vim_head = 0;
+                self.vim_message = None;
+                self.vim_undo.clear();
+                self.apply_vim_mode(cx);
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 window.set_window_title(&format!("{name} — mscribe"));
                 window.set_window_edited(false);
@@ -391,15 +470,22 @@ impl MainWindow {
 
     // ---- Layout ----------------------------------------------------------
 
+    /// Rebuild the menu bar so its checkmarks match the settings.
+    pub(super) fn refresh_menus(&self, cx: &mut Context<Self>) {
+        cx.set_menus(build_menus(&self.settings));
+    }
+
     fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.settings.layout = layout;
         self.save_settings();
+        self.refresh_menus(cx);
         cx.notify();
     }
 
     fn set_width(&mut self, width: ReadingWidth, cx: &mut Context<Self>) {
         self.settings.width = width;
         self.save_settings();
+        self.refresh_menus(cx);
         cx.notify();
     }
 
@@ -794,6 +880,7 @@ impl MainWindow {
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.settings.sidebar_visible = !self.settings.sidebar_visible;
         self.save_settings();
+        self.refresh_menus(cx);
         cx.notify();
     }
 }
@@ -806,7 +893,22 @@ impl Focusable for MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = div().size_full().child(Editor::new(&self.editor).h_full().bordered(false));
+        // While Vim is on, ⌘Z / Edit → Undo use Vim's history so the two never disagree.
+        let editor = div()
+            .size_full()
+            .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                if this.vim_owns_undo() {
+                    cx.stop_propagation();
+                    this.vim_undo_redo(true, 1, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+                if this.vim_owns_undo() {
+                    cx.stop_propagation();
+                    this.vim_undo_redo(false, 1, window, cx);
+                }
+            }))
+            .child(Editor::new(&self.editor).h_full().bordered(false));
         let body: AnyElement = if self.file.is_none() && !self.dirty {
             self.render_welcome(cx).into_any_element()
         } else {
@@ -824,6 +926,7 @@ impl Render for MainWindow {
             Some(p) => p.display().to_string(),
             None => "Untitled".into(),
         };
+        let vim_status = self.vim_status();
         let theme_note = self.palette.as_ref().filter(|p| p.original_text_contrast < 4.5).map(|p| {
             if p.text_brightened {
                 format!("{}: dim text ({:.1}:1) brightened", p.name, p.original_text_contrast)
@@ -849,6 +952,13 @@ impl Render for MainWindow {
                 let next = if this.settings.layout == Layout::Edit { Layout::Read } else { Layout::Edit };
                 this.set_layout(next, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleVim, _, cx| {
+                let on = !this.settings.vim_enabled;
+                this.set_vim_enabled(on, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WidthReadable, _, cx| this.set_width(ReadingWidth::Readable, cx)))
+            .on_action(cx.listener(|this, _: &WidthWide, _, cx| this.set_width(ReadingWidth::Wide, cx)))
+            .on_action(cx.listener(|this, _: &WidthFull, _, cx| this.set_width(ReadingWidth::Full, cx)))
             .on_action(cx.listener(|this, _: &Wider, _, cx| this.step_width(true, cx)))
             .on_action(cx.listener(|this, _: &Narrower, _, cx| this.step_width(false, cx)))
             .size_full()
@@ -872,6 +982,34 @@ impl Render for MainWindow {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().status_bar)
                     .text_color(cx.theme().muted_foreground)
+                    .children(vim_status.map(|status| {
+                        let fg = cx.theme().foreground;
+                        let caret = cx.theme().caret;
+                        let line = h_flex().font_family("Menlo").text_color(fg).child(status.text);
+                        // On the command line, draw a block cursor at the editing point.
+                        let line = match status.command_line_after {
+                            Some(after) => {
+                                let mut chars = after.chars();
+                                let under: String = chars.next().map(String::from).unwrap_or_else(|| " ".into());
+                                let rest: String = chars.collect();
+                                line.child(div().bg(caret).text_color(cx.theme().background).child(under))
+                                    .child(rest)
+                            }
+                            None => line,
+                        };
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .rounded_sm()
+                                    .bg(cx.theme().primary)
+                                    .text_color(cx.theme().primary_foreground)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(status.mode),
+                            )
+                            .child(line)
+                    }))
                     .child(div().truncate().child(file_label))
                     .when(self.dirty, |d| d.child("Edited"))
                     .child(div().flex_1())
