@@ -131,6 +131,8 @@ struct Row {
     is_root: bool,
     expanded: bool,
     count: usize,
+    /// A muted, unclickable line in place of an entry, such as for a folder with nothing to list.
+    note: Option<&'static str>,
 }
 
 pub struct MainWindow {
@@ -300,6 +302,7 @@ impl MainWindow {
                     is_root: false,
                     expanded: is_open,
                     count: child.file_count(),
+                    note: None,
                 });
                 if child.kind == NodeKind::Folder && is_open {
                     walk(child, depth + 1, expanded, out);
@@ -321,9 +324,29 @@ impl MainWindow {
                 is_root: true,
                 expanded: is_open,
                 count: folder.tree.as_ref().map(Node::file_count).unwrap_or(0),
+                note: None,
             });
-            if is_open && let Some(tree) = &folder.tree {
-                walk(tree, 1, &self.expanded, &mut rows);
+            if is_open {
+                let note = match &folder.tree {
+                    None => Some("Scanning…"),
+                    Some(tree) if tree.children.is_empty() => Some("No Markdown files"),
+                    Some(tree) => {
+                        walk(tree, 1, &self.expanded, &mut rows);
+                        None
+                    }
+                };
+                if let Some(note) = note {
+                    rows.push(Row {
+                        depth: 1,
+                        name: String::new(),
+                        path: folder.path.clone(),
+                        kind: NodeKind::File,
+                        is_root: false,
+                        expanded: false,
+                        count: 0,
+                        note: Some(note),
+                    });
+                }
             }
         }
         rows
@@ -1008,6 +1031,16 @@ impl MainWindow {
         let home = std::env::var_os("HOME").map(PathBuf::from);
 
         let rows = self.rows().into_iter().enumerate().map(|(ix, row)| {
+            if let Some(note) = row.note {
+                return div()
+                    .pl(px(8. + row.depth as f32 * 14. + 16.))
+                    .py(px(3.))
+                    .text_xs()
+                    .italic()
+                    .text_color(muted)
+                    .child(note)
+                    .into_any_element();
+            }
             let is_current = current.as_ref() == Some(&row.path);
             let (path, kind) = (row.path.clone(), row.kind.clone());
             let chevron = match (&row.kind, row.expanded) {
@@ -1072,6 +1105,7 @@ impl MainWindow {
                             })),
                     )
                 })
+                .into_any_element()
         });
 
         v_flex()
