@@ -49,6 +49,9 @@ pub struct Settings {
     pub last_file: Option<PathBuf>,
     /// Vim keys in the editor.
     pub vim_enabled: bool,
+    /// Keep Vim's `:` and `/` history between launches. It can contain
+    /// anything searched for, so it can be turned off.
+    pub remember_vim_history: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +65,7 @@ impl Default for Settings {
             sidebar_visible: true,
             last_file: None,
             vim_enabled: false,
+            remember_vim_history: true,
         }
     }
 }
@@ -93,10 +97,7 @@ impl Settings {
         let path = Self::path();
         std::fs::create_dir_all(app_dir()).context("creating settings folder")?;
         let text = serde_json::to_string_pretty(self)?;
-        // Write then rename, so a crash mid-write never leaves half a file.
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))?;
+        crate::fsutil::write_atomic(&path, text.as_bytes()).with_context(|| format!("saving {}", path.display()))?;
         Ok(())
     }
 }

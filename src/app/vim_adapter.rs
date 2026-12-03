@@ -61,6 +61,10 @@ fn history_path() -> std::path::PathBuf {
 }
 
 fn load_history(vim: &mut Vim) {
+    if !crate::settings::Settings::load().remember_vim_history {
+        let _ = std::fs::remove_file(history_path());
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(history_path()) else { return };
     if let Ok(h) = serde_json::from_str::<History>(&text) {
         vim.ex_history = h.ex;
@@ -68,11 +72,15 @@ fn load_history(vim: &mut Vim) {
     }
 }
 
-fn save_history(vim: &Vim) {
+fn save_history(vim: &Vim, remember: bool) {
+    if !remember {
+        let _ = std::fs::remove_file(history_path());
+        return;
+    }
     let h = History { ex: vim.ex_history.clone(), search: vim.search_history.clone() };
     if let Ok(text) = serde_json::to_string(&h) {
         let _ = std::fs::create_dir_all(app_dir());
-        let _ = std::fs::write(history_path(), text);
+        let _ = crate::fsutil::write_atomic(&history_path(), text.as_bytes());
     }
 }
 
@@ -116,6 +124,20 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Turn remembering `:` and `/` history on or off. Off forgets it at
+    /// once: in memory and on disk.
+    pub(super) fn set_remember_vim_history(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.remember_vim_history = on;
+        self.save_settings();
+        if !on {
+            self.vim.ex_history.clear();
+            self.vim.search_history.clear();
+        }
+        save_history(&self.vim, on);
+        self.refresh_menus(cx);
+        cx.notify();
+    }
+
     /// Returns true if Vim consumed the keystroke.
     fn vim_keystroke(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.settings.vim_enabled || self.file.is_none() && !self.dirty {
@@ -138,7 +160,7 @@ impl MainWindow {
         let ran_command_line = self.vim.command_line().is_some() && key == Key::Enter;
         let out = self.vim.handle(key, &Ctx { text: &text, cursor, page_lines });
         if ran_command_line {
-            save_history(&self.vim);
+            save_history(&self.vim, self.settings.remember_vim_history);
         }
         if !out.handled {
             return false;

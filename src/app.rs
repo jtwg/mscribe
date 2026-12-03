@@ -13,6 +13,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, h_resizable,
     resizable_panel,
@@ -22,7 +23,7 @@ use gpui_kit::*;
 
 use crate::disk::{self, DiskAction};
 use crate::library::{self, Node, NodeKind};
-use crate::links::{self, LinkTarget};
+use crate::links::{self, FileRisk, LinkTarget};
 use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
 use crate::terminal_theme::MarkdownPalette;
 use crate::theme_store::ThemeStore;
@@ -47,6 +48,7 @@ actions!(
         WidthWide,
         WidthFull,
         ToggleVim,
+        ToggleVimHistory,
         Quit,
     ]
 );
@@ -91,6 +93,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::separator(),
             check("Show Folders", Box::new(ToggleSidebar), settings.sidebar_visible),
             check("Vim Mode", Box::new(ToggleVim), settings.vim_enabled),
+            check("Remember Vim History", Box::new(ToggleVimHistory), settings.remember_vim_history),
         ]),
     ]
 }
@@ -394,7 +397,7 @@ impl MainWindow {
             }
             Err(err) => {
                 self.pending_anchor = None;
-                self.status = Some(format!("Couldn't open {}: {err}", path.display()).into());
+                self.status = Some(links::display_safe(&format!("Couldn't open {}: {err}", path.display())).into());
             }
         }
         cx.notify();
@@ -492,7 +495,7 @@ impl MainWindow {
             }
             DiskAction::Reload(text) => {
                 self.apply_disk_text(text, window, cx);
-                self.status = Some(format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app").into());
+                self.status = Some(links::display_safe(&format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app")).into());
             }
             DiskAction::Conflict(text) => self.disk_notice = Some(DiskNotice::Changed(text)),
             DiskAction::Deleted => {
@@ -621,7 +624,16 @@ impl MainWindow {
     fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
         let target = links::resolve(href, self.document_dir().as_deref());
         match target {
-            LinkTarget::External(url) => cx.open_url(&url),
+            LinkTarget::Web(url) => cx.open_url(&url),
+            LinkTarget::OtherUrl { url, scheme } => {
+                let detail = format!(
+                    "{}\n\nThis link uses \u{201c}{scheme}:\u{201d}, which hands it to another app.",
+                    links::display_safe(&url)
+                );
+                self.confirm_link("Open this link in another app?", &detail, "Open Link", window, cx, move |_, cx| {
+                    cx.open_url(&url)
+                });
+            }
             LinkTarget::Anchor(anchor) => self.jump_to_anchor(&anchor, window, cx),
             LinkTarget::Markdown { path, anchor } => {
                 if self.file.as_ref() == Some(&path) {
@@ -633,11 +645,88 @@ impl MainWindow {
                     self.open_path(path, window, cx);
                 }
             }
-            LinkTarget::File(path) => cx.open_with_system(&path),
+            // The real file (after symlinks) is what gets opened or shown.
+            LinkTarget::File { resolved, risk: FileRisk::Safe, .. } => cx.open_with_system(&resolved),
+            LinkTarget::File { path, resolved, risk: FileRisk::Ask } => {
+                let name = Self::file_name_safe(&path);
+                let detail = format!("{}\n\nIt will open in its default app.", Self::target_text(&path, &resolved));
+                self.confirm_link(&format!("Open \u{201c}{name}\u{201d}?"), &detail, "Open", window, cx, move |this, cx| {
+                    // The dialog may have been open a while: the file could have
+                    // been swapped (for a symlink to something dangerous) since
+                    // the click. Open it only if it's still exactly what was shown.
+                    let (risk_now, resolved_now) = links::file_risk(&path);
+                    if risk_now == FileRisk::Ask && resolved_now == resolved {
+                        cx.open_with_system(&resolved);
+                    } else {
+                        this.status = Some(
+                            links::display_safe(&format!(
+                                "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",
+                                path.display()
+                            ))
+                            .into(),
+                        );
+                        cx.notify();
+                    }
+                });
+            }
+            LinkTarget::File { path, resolved, risk } => {
+                // Never opened from a link. Finder lets the user look, and open
+                // it deliberately if they trust it.
+                let name = Self::file_name_safe(&path);
+                let (title, why) = if risk == FileRisk::Dangerous {
+                    (
+                        format!("\u{201c}{name}\u{201d} could run code"),
+                        "Apps, scripts, installers and folders aren't opened from links, because they could run code on your Mac.",
+                    )
+                } else {
+                    (
+                        format!("mscribe doesn't open \u{201c}{name}\u{201d} from links"),
+                        "Links only open images, PDFs, text and common document types.",
+                    )
+                };
+                let detail = format!("{}\n\n{why} You can show it in Finder instead.", Self::target_text(&path, &resolved));
+                self.confirm_link(&title, &detail, "Show in Finder", window, cx, move |_, cx| cx.reveal_path(&resolved));
+            }
             LinkTarget::Missing(path) => {
-                self.status = Some(format!("Link target not found: {}", path.display()).into());
+                self.status = Some(links::display_safe(&format!("Link target not found: {}", path.display())).into());
                 cx.notify();
             }
+        }
+    }
+
+    /// Ask before following a link, showing where it really goes; run
+    /// `action` only if the user picks `confirm`.
+    fn confirm_link(
+        &mut self,
+        message: &str,
+        detail: &str,
+        confirm: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let rx = window.prompt(PromptLevel::Warning, message, Some(detail), &[confirm, "Cancel"], cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(0) = rx.await {
+                this.update(cx, action).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A file's name, safe to show (hidden characters made visible).
+    fn file_name_safe(path: &Path) -> String {
+        links::display_safe(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// The path a link names and, if a symlink leads elsewhere, the real
+    /// file, safe to show.
+    fn target_text(path: &Path, resolved: &Path) -> String {
+        let shown = links::display_safe(&path.display().to_string());
+        if path == resolved {
+            shown
+        } else {
+            format!("{shown}\n\u{2192} which is really: {}", links::display_safe(&resolved.display().to_string()))
         }
     }
 
@@ -645,7 +734,7 @@ impl MainWindow {
     fn jump_to_anchor(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value();
         let Some(offset) = links::find_heading(&text, anchor) else {
-            self.status = Some(format!("No heading \u{201c}{anchor}\u{201d} in this document").into());
+            self.status = Some(links::display_safe(&format!("No heading \u{201c}{anchor}\u{201d} in this document")).into());
             cx.notify();
             return;
         };
@@ -712,7 +801,7 @@ impl MainWindow {
             return;
         };
         let text = self.editor.read(cx).value();
-        match std::fs::write(&path, text.as_bytes()) {
+        match crate::fsutil::write_atomic(&path, text.as_bytes()) {
             Ok(()) => {
                 self.disk_text = Some(text.to_string());
                 self.disk_notice = None;
@@ -732,7 +821,7 @@ impl MainWindow {
                 then(self, window, cx);
             }
             Err(err) => {
-                self.status = Some(format!("Couldn't save {}: {err}", path.display()).into());
+                self.status = Some(links::display_safe(&format!("Couldn't save {}: {err}", path.display())).into());
                 cx.notify();
             }
         }
@@ -849,7 +938,7 @@ impl MainWindow {
                     cx.notify();
                     return;
                 }
-                Err(err) => self.status = Some(format!("Couldn't use theme {}: {err}", t.theme.name).into()),
+                Err(err) => self.status = Some(links::display_safe(&format!("Couldn't use theme {}: {err}", t.theme.name)).into()),
             }
         }
 
@@ -1137,6 +1226,9 @@ impl MainWindow {
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let base = self.document_dir();
+        let tooltip_base = base.clone();
+        // Images may come only from the document's folder and the sidebar folders.
+        let image_roots: Vec<PathBuf> = base.iter().cloned().chain(self.folders.iter().map(|f| f.path.clone())).collect();
         let scroll = self.preview_scroll.clone();
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
@@ -1156,9 +1248,15 @@ impl MainWindow {
                         let href = href.to_string();
                         view.update(cx, |this, cx| this.follow_link(&href, window, cx)).ok();
                     })
-                    .image_source(move |uri| match links::image_location(uri.as_ref(), base.as_deref()) {
-                        Ok(path) => ImageSource::from(path),
-                        Err(_) => ImageSource::from(uri.clone()),
+                    .link_tooltip(move |href, window, cx| {
+                        Tooltip::new(links::describe(href, tooltip_base.as_deref())).build(window, cx)
+                    })
+                    .image_source(move |uri| match links::image_decision(uri.as_ref(), base.as_deref(), &image_roots) {
+                        links::ImageDecision::Local(path) => ImageSource::from(path),
+                        links::ImageDecision::Data => ImageSource::from(uri.clone()),
+                        // Web images and anything outside the allowed folders
+                        // show nothing, whatever GPUI could fetch.
+                        links::ImageDecision::Blocked => ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked")),
                     })
                     .on_reveal(move |bounds, window, _| {
                         // Bring the heading near the top of the preview.
@@ -1299,6 +1397,10 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &ToggleEditRead, _, cx| {
                 let next = if this.settings.layout == Layout::Edit { Layout::Read } else { Layout::Edit };
                 this.set_layout(next, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVimHistory, _, cx| {
+                let on = !this.settings.remember_vim_history;
+                this.set_remember_vim_history(on, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleVim, _, cx| {
                 let on = !this.settings.vim_enabled;

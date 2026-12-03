@@ -73,7 +73,9 @@ if [ -f assets/icon/mscribe.icns ]; then
     cp assets/icon/mscribe.icns "$APP/Contents/Resources/mscribe.icns"
     ICON_KEY="mscribe"
 elif [ -f assets/icon/mscribe.png ]; then
-    ICONSET="$(mktemp -d)/mscribe.iconset"
+    ICON_TMP="$(mktemp -d)"
+    trap 'rm -rf "$ICON_TMP"' EXIT
+    ICONSET="$ICON_TMP/mscribe.iconset"
     mkdir -p "$ICONSET"
     for size in 16 32 128 256 512; do
         sips -z $size $size assets/icon/mscribe.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
@@ -176,8 +178,9 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null || fail "Info.plist is invali
 
 # ---- Sign (ad hoc) -------------------------------------------------------
 
-say "Signing for this Mac (ad hoc)"
-codesign --force --sign - "$APP" >/dev/null 2>&1 || fail "codesign failed."
+say "Signing for this Mac (ad hoc, with the hardened runtime)"
+# The hardened runtime stops other code being injected into mscribe.
+codesign --force --options runtime --sign - "$APP" >/dev/null 2>&1 || fail "codesign failed."
 
 if [ "$INSTALL" = 0 ]; then
     say "Built $APP"

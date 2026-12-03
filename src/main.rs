@@ -4,6 +4,7 @@
 
 mod app;
 mod disk;
+mod fsutil;
 mod library;
 mod links;
 mod settings;
@@ -60,10 +61,7 @@ fn open_main_window(open: Option<std::path::PathBuf>, cx: &mut App) {
 
 /// Paths from `file://` URLs that macOS sends when files are opened in Finder.
 fn paths_from_urls(urls: Vec<String>) -> Vec<std::path::PathBuf> {
-    urls.iter()
-        .filter_map(|u| u.strip_prefix("file://"))
-        .map(|p| std::path::PathBuf::from(links::percent_decode(p)))
-        .collect()
+    urls.iter().filter_map(|u| links::file_url_path(u)).collect()
 }
 
 /// Open files (and add folders) sent by Finder: double-click, Open With,

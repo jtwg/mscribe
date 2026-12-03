@@ -67,7 +67,7 @@ impl ThemeStore {
         let mut imported = Vec::new();
         let mut errors = Vec::new();
         for path in paths {
-            match Self::import_one(dir, path) {
+            match self.import_one(dir, path) {
                 Ok(theme) => {
                     self.themes.retain(|t| t.id != theme.id);
                     imported.push(theme.id.clone());
@@ -80,9 +80,31 @@ impl ThemeStore {
         (imported, errors)
     }
 
-    fn import_one(dir: &Path, path: &Path) -> Result<ImportedTheme> {
+    /// An id for a theme called `name`: its cleaned-up name, or with `-2`,
+    /// `-3`… added when a different theme already uses that id (names like
+    /// "a/b" and "a-b" clean up the same). Re-importing the same theme name
+    /// reuses its id, replacing it.
+    fn unique_id(&self, dir: &Path, name: &str) -> String {
+        let base = sanitize_id(name);
+        let mut id = base.clone();
+        let mut n = 1;
+        loop {
+            let taken_by_other = match self.get(&id) {
+                Some(t) => t.theme.name != name,
+                None => dir.join(format!("{id}.terminal")).exists()
+                    && TerminalTheme::load(&dir.join(format!("{id}.terminal"))).map(|t| t.name != name).unwrap_or(true),
+            };
+            if !taken_by_other {
+                return id;
+            }
+            n += 1;
+            id = format!("{base}-{n}");
+        }
+    }
+
+    fn import_one(&self, dir: &Path, path: &Path) -> Result<ImportedTheme> {
         let theme = TerminalTheme::load(path)?;
-        let id = sanitize_id(&theme.name);
+        let id = self.unique_id(dir, &theme.name);
         std::fs::create_dir_all(dir).context("creating themes folder")?;
         let dest = dir.join(format!("{id}.terminal"));
         std::fs::copy(path, &dest).with_context(|| format!("copying {}", path.display()))?;
@@ -109,6 +131,23 @@ mod tests {
         assert_eq!(sanitize_id("Ayu Mirage"), "Ayu Mirage");
         assert_eq!(sanitize_id("a/b:c"), "a-b-c");
         assert_eq!(sanitize_id("   "), "theme");
+    }
+
+    /// Two names that clean up to the same id get different ids.
+    #[test]
+    fn colliding_names_get_distinct_ids() {
+        let dir = std::env::temp_dir().join(format!("mscribe-theme-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = ThemeStore::default();
+        let theme = |name: &str| ImportedTheme {
+            id: sanitize_id(name),
+            theme: TerminalTheme { name: name.into(), colors: Default::default() },
+        };
+        store.themes.push(theme("a/b"));
+        assert_eq!(store.unique_id(&dir, "a-b"), "a-b-2", "a different theme with the same cleaned name");
+        assert_eq!(store.unique_id(&dir, "a/b"), "a-b", "the same theme keeps its id");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Imports one of the user's own themes into a temporary store, when the
