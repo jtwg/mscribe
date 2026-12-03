@@ -12,7 +12,7 @@ use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, InputEvent, Paste, RangeDecorationCollection, Redo, SelectAll, Undo,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::text::{TableData, TextView, TextViewStyle};
+use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, h_resizable,
     resizable_panel,
@@ -21,6 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::library::{self, Node, NodeKind};
+use crate::links::{self, LinkTarget};
 use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
 use crate::terminal_theme::MarkdownPalette;
 use crate::theme_store::ThemeStore;
@@ -141,6 +142,11 @@ pub struct MainWindow {
     block_cursor_at: Option<std::ops::Range<usize>>,
     /// Undo history while Vim is on: one step per Vim change.
     vim_undo: History,
+    /// The rendered preview, kept in step with the editor.
+    preview: Entity<TextViewState>,
+    preview_scroll: ScrollHandle,
+    /// A heading to jump to once the file being opened has loaded.
+    pending_anchor: Option<String>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -148,13 +154,15 @@ impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         let editor = cx.new(|cx| EditorState::new(window, cx).language("markdown").soft_wrap(true));
+        let preview = cx.new(|cx| TextViewState::markdown("", cx));
         let mut subs = vec![cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::Change = event
-                && !this.dirty
-            {
-                this.dirty = true;
-                window.set_window_edited(true);
-                cx.notify();
+            if let InputEvent::Change = event {
+                this.sync_preview(cx);
+                if !this.dirty {
+                    this.dirty = true;
+                    window.set_window_edited(true);
+                    cx.notify();
+                }
             }
         })];
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
@@ -182,6 +190,9 @@ impl MainWindow {
             block_cursor: None,
             block_cursor_at: None,
             vim_undo: History::default(),
+            preview,
+            preview_scroll: ScrollHandle::new(),
+            pending_anchor: None,
             subscriptions: subs,
         };
         this.install_vim(window, cx);
@@ -350,9 +361,74 @@ impl MainWindow {
                 self.settings.last_file = Some(path.clone());
                 self.file = Some(path);
                 self.save_settings();
+                self.sync_preview(cx);
+                self.preview_scroll.set_offset(point(px(0.), px(0.)));
+                if let Some(anchor) = self.pending_anchor.take() {
+                    self.jump_to_anchor(&anchor, window, cx);
+                }
             }
-            Err(err) => self.status = Some(format!("Couldn't open {}: {err}", path.display()).into()),
+            Err(err) => {
+                self.pending_anchor = None;
+                self.status = Some(format!("Couldn't open {}: {err}", path.display()).into());
+            }
         }
+        cx.notify();
+    }
+
+    /// Send the editor's text to the preview.
+    fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        self.preview.update(cx, |p, cx| p.set_text(&text, cx));
+    }
+
+    /// The folder links and images in the current document are relative to.
+    fn document_dir(&self) -> Option<PathBuf> {
+        self.file.as_ref().and_then(|f| f.parent()).map(Path::to_path_buf)
+    }
+
+    /// Follow a link clicked in the preview.
+    fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = links::resolve(href, self.document_dir().as_deref());
+        match target {
+            LinkTarget::External(url) => cx.open_url(&url),
+            LinkTarget::Anchor(anchor) => self.jump_to_anchor(&anchor, window, cx),
+            LinkTarget::Markdown { path, anchor } => {
+                if self.file.as_ref() == Some(&path) {
+                    if let Some(anchor) = anchor {
+                        self.jump_to_anchor(&anchor, window, cx);
+                    }
+                } else {
+                    self.pending_anchor = anchor;
+                    self.open_path(path, window, cx);
+                }
+            }
+            LinkTarget::File(path) => cx.open_with_system(&path),
+            LinkTarget::Missing(path) => {
+                self.status = Some(format!("Link target not found: {}", path.display()).into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Scroll the preview to a heading and put the editor cursor on it.
+    fn jump_to_anchor(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        let Some(offset) = links::find_heading(&text, anchor) else {
+            self.status = Some(format!("No heading \u{201c}{anchor}\u{201d} in this document").into());
+            cx.notify();
+            return;
+        };
+        let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+        let cursor = if self.settings.vim_enabled { offset } else { end };
+        self.vim_head = cursor;
+        self.editor.update(cx, |e, cx| {
+            e.set_selected_range(cursor..cursor, cx);
+            e.focus(window, cx);
+        });
+        self.preview.update(cx, |p, cx| {
+            let _ = p.reveal_range(offset..end, cx);
+        });
+        self.status = None;
         cx.notify();
     }
 
@@ -806,7 +882,9 @@ impl MainWindow {
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let source = self.editor.read(cx).value();
+        let view = cx.entity().downgrade();
+        let base = self.document_dir();
+        let scroll = self.preview_scroll.clone();
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
         let muted = cx.theme().muted_foreground;
@@ -818,9 +896,26 @@ impl MainWindow {
             .py_8()
             .when_some(self.settings.width.max(), |d, w| d.max_w(w))
             .child(
-                TextView::markdown("preview", source)
+                TextView::new(&self.preview)
                     .style(TextViewStyle::default().table(table))
                     .selectable(true)
+                    .on_link_click(move |href, _, window, cx| {
+                        let href = href.to_string();
+                        view.update(cx, |this, cx| this.follow_link(&href, window, cx)).ok();
+                    })
+                    .image_source(move |uri| match links::image_location(uri.as_ref(), base.as_deref()) {
+                        Ok(path) => ImageSource::from(path),
+                        Err(_) => ImageSource::from(uri.clone()),
+                    })
+                    .on_reveal(move |bounds, window, _| {
+                        // Bring the heading near the top of the preview.
+                        let top = scroll.bounds().top();
+                        let mut offset = scroll.offset();
+                        offset.y -= bounds.top() - top - px(24.);
+                        offset.y = offset.y.min(px(0.)).max(-scroll.max_offset().y);
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    })
                     .table_actions(move |table: &TableData, _, _| {
                         let table = table.clone();
                         let info = format!(
@@ -842,7 +937,7 @@ impl MainWindow {
                     }),
             );
 
-        div().id("preview-scroll").size_full().overflow_y_scroll().child(column)
+        div().id("preview-scroll").size_full().overflow_y_scroll().track_scroll(&self.preview_scroll).child(column)
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {

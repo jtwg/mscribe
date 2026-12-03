@@ -4,6 +4,7 @@
 
 mod app;
 mod library;
+mod links;
 mod settings;
 mod table_window;
 mod terminal_theme;
