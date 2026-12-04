@@ -179,17 +179,26 @@ impl MainWindow {
         let dir = path.parent()?.to_path_buf();
         let stem = path.file_stem()?.to_string_lossy().into_owned();
         let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
-        let copy = unique_path(&dir, &format!("{stem} copy"), ext.as_deref());
-        match std::fs::copy(&path, &copy) {
-            Ok(_) => {
-                self.rescan_containing(&copy, cx);
-                Some(copy)
-            }
-            Err(err) => {
-                self.report(format!("Couldn't duplicate {}: {err}", path.display()), cx);
-                None
+        // If a file appears at the chosen name in the meantime (a sync
+        // client, say), pick the next name rather than replace it.
+        let mut last_err = None;
+        for _ in 0..8 {
+            let copy = unique_path(&dir, &format!("{stem} copy"), ext.as_deref());
+            match crate::fsutil::copy_no_replace(&path, &copy) {
+                Ok(()) => {
+                    self.rescan_containing(&copy, cx);
+                    return Some(copy);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
             }
         }
+        let err = last_err.map(|e| e.to_string()).unwrap_or_default();
+        self.report(format!("Couldn't duplicate {}: {err}", path.display()), cx);
+        None
     }
 
     /// Start renaming a row in place: an editable field with the name, the
@@ -234,14 +243,14 @@ impl MainWindow {
         }
         let Some(dir) = from.parent() else { return };
         let to = dir.join(&new_name);
-        if to.exists() {
-            self.report(format!("\u{201c}{new_name}\u{201d} already exists"), cx);
-            return;
-        }
-        match std::fs::rename(&from, &to) {
+        // Never replaces an existing file, with no gap between check and rename.
+        match crate::fsutil::rename_no_replace(&from, &to) {
             Ok(()) => {
                 self.path_moved(&from, &to, window, cx);
                 self.rescan_containing(&to, cx);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.report(format!("\u{201c}{new_name}\u{201d} already exists"), cx)
             }
             Err(err) => self.report(format!("Couldn't rename {}: {err}", from.display()), cx),
         }
@@ -341,14 +350,27 @@ impl MainWindow {
                 if to == file {
                     return;
                 }
-                // Across drives a rename fails; copy and remove instead.
-                let moved = std::fs::rename(&file, &to)
-                    .or_else(|_| std::fs::copy(&file, &to).and_then(|_| std::fs::remove_file(&file)));
-                match moved {
-                    Ok(()) => {
-                        this.path_moved(&file, &to, window, cx);
-                        this.rescan_containing(&file, cx);
-                        this.rescan_containing(&to, cx);
+                let is_link = std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink());
+                let done = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.path_moved(&file, &to, window, cx);
+                    this.rescan_containing(&file, cx);
+                    this.rescan_containing(&to, cx);
+                };
+                match std::fs::rename(&file, &to) {
+                    Ok(()) => done(this, window, cx),
+                    // Only a move to another drive falls back to copy and remove
+                    // (and never for a symlink, whose target would be copied).
+                    Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices && !is_link => {
+                        match std::fs::copy(&file, &to) {
+                            Ok(_) => match std::fs::remove_file(&file) {
+                                Ok(()) => done(this, window, cx),
+                                Err(e) => this.report(
+                                    format!("Copied to {}, but couldn't remove the original: {e}", to.display()),
+                                    cx,
+                                ),
+                            },
+                            Err(e) => this.report(format!("Couldn't move {}: {e}", file.display()), cx),
+                        }
                     }
                     Err(err) => this.report(format!("Couldn't move {}: {err}", file.display()), cx),
                 }
@@ -421,8 +443,7 @@ impl MainWindow {
         menu = menu.separator();
         menu = if is_folder {
             let p = path.clone();
-            // Opens the folder in a Finder window.
-            menu.item(item("Open in Finder", Box::new(move |_, _, cx| cx.open_with_system(&p))))
+            menu.item(item("Open in Finder", Box::new(move |_, _, cx| open_folder_in_finder(&p, cx))))
         } else {
             let p = path.clone();
             // Reveals the file inside its folder.
@@ -583,6 +604,20 @@ impl MainWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
                 ),
             )
+    }
+}
+
+/// Open a folder in a Finder window. It goes to Finder explicitly (a plain
+/// `open` would launch an app bundle), and a package is only revealed, never
+/// opened (security review).
+fn open_folder_in_finder(path: &Path, cx: &mut App) {
+    if crate::library::is_package(path) || !path.is_dir() {
+        cx.reveal_path(path);
+        return;
+    }
+    let spawned = std::process::Command::new("/usr/bin/open").args(["-a", "Finder", "--"]).arg(path).spawn();
+    if spawned.is_err() {
+        cx.reveal_path(path);
     }
 }
 

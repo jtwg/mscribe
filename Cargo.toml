@@ -19,6 +19,7 @@ anyhow = "1.0.105"
 core-text = "21"
 futures = { version = "0.3.34", default-features = false, features = ["std", "async-await", "executor"] }
 gpui-kit = { version = "0.12.0", features = ["tree-sitter-languages", "tree-sitter-markdown-inline"] }
+libc = "0.2"
 notify-debouncer-mini = "0.8"
 plist = "1.10.5"
 regex = "1.13.2"

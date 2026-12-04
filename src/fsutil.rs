@@ -84,6 +84,42 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Rename `from` to `to`, failing instead of replacing anything already at
+/// `to`, in one step (no gap for a sync client or `git pull` to slip a file
+/// in between a check and the rename).
+///
+/// A case-only rename on a case-insensitive disk (`notes.md` to `Notes.md`)
+/// names the same file, so it's allowed.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    if let (Ok(a), Ok(b)) = (fs::symlink_metadata(from), fs::symlink_metadata(to))
+        && a.dev() == b.dev()
+        && a.ino() == b.ino()
+    {
+        return fs::rename(from, to);
+    }
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both arguments are valid NUL-terminated C strings that outlive
+    // the call; renamex_np only reads them.
+    let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Copy a file to `to`, failing instead of replacing anything already there.
+/// The copy keeps the original's permissions.
+pub fn copy_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    let perms = source.metadata()?.permissions();
+    let mut dest = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let result = io::copy(&mut source, &mut dest).and_then(|_| dest.set_permissions(perms)).and_then(|_| dest.sync_all());
+    if result.is_err() {
+        // Only ever the file this call created.
+        let _ = fs::remove_file(to);
+    }
+    result
+}
+
 /// Overwrite a file's contents directly. Not atomic, so only used when
 /// replacing the file isn't possible or would lose its hard links.
 fn write_in_place(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -238,6 +274,36 @@ mod tests {
         fs::write(&decoy, "not mscribe's").unwrap();
         write_atomic(&f, b"y").unwrap();
         assert_eq!(fs::read_to_string(&decoy).unwrap(), "not mscribe's");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rename_never_replaces() {
+        let d = dir("rename");
+        fs::write(d.join("a.md"), "a").unwrap();
+        fs::write(d.join("b.md"), "b").unwrap();
+        let err = rename_no_replace(&d.join("a.md"), &d.join("b.md")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(d.join("b.md")).unwrap(), "b", "untouched");
+        rename_no_replace(&d.join("a.md"), &d.join("c.md")).unwrap();
+        assert_eq!(fs::read_to_string(d.join("c.md")).unwrap(), "a");
+        // A case-only rename names the same file on a case-insensitive disk.
+        rename_no_replace(&d.join("c.md"), &d.join("C.md")).unwrap();
+        assert!(fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name() == "C.md"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copy_never_replaces() {
+        let d = dir("copy");
+        fs::write(d.join("a.md"), "a").unwrap();
+        fs::set_permissions(d.join("a.md"), fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(d.join("b.md"), "b").unwrap();
+        assert_eq!(copy_no_replace(&d.join("a.md"), &d.join("b.md")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(d.join("b.md")).unwrap(), "b", "untouched");
+        copy_no_replace(&d.join("a.md"), &d.join("c.md")).unwrap();
+        assert_eq!(fs::read_to_string(d.join("c.md")).unwrap(), "a");
+        assert_eq!(fs::metadata(d.join("c.md")).unwrap().permissions().mode() & 0o777, 0o600);
         fs::remove_dir_all(&d).unwrap();
     }
 

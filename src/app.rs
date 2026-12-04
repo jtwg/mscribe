@@ -225,6 +225,13 @@ impl MainWindow {
             if self.folders.iter().any(|f| f.path == path) {
                 continue;
             }
+            // An app or installer is a folder too, but never a sidebar folder.
+            if library::is_package(&path) {
+                self.status = Some(
+                    links::display_safe(&format!("{} is an app or package, not a folder of notes", path.display())).into(),
+                );
+                continue;
+            }
             self.expanded.insert(path.clone());
             self.settings.folders.push(path.clone());
             self.folders.push(Folder { path, tree: None, missing: false });

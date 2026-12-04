@@ -73,6 +73,26 @@ pub fn is_text_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| TEXT_NAMES.contains(&n))
 }
 
+/// Folder extensions macOS treats as packages: apps, installers, plug-ins
+/// and the like. They look like folders but open as a single item, and
+/// opening one can launch or install something.
+const PACKAGE_EXTENSIONS: &[&str] = &[
+    "app", "appex", "bundle", "framework", "plugin", "prefpane", "kext", "xpc", "saver", "qlgenerator",
+    "mdimporter", "wdgt", "service", "action", "definition", "pkg", "mpkg", "workflow", "scptd", "rtfd",
+    "xcodeproj", "xcworkspace", "playground", "photoslibrary", "logicx", "band", "fcpbundle", "dSYM",
+];
+
+/// Whether a folder is a macOS package (an app, installer, plug-in…): by its
+/// extension, or by the `Contents/Info.plist` every bundle has. Packages are
+/// never listed in the sidebar or opened as folders.
+pub fn is_package(dir: &Path) -> bool {
+    let by_extension = dir
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PACKAGE_EXTENSIONS.iter().any(|p| p.eq_ignore_ascii_case(e)));
+    by_extension || dir.join("Contents").join("Info.plist").is_file()
+}
+
 /// Largest file mscribe opens.
 const MAX_TEXT_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -121,7 +141,7 @@ fn scan_children(dir: &Path, depth: usize) -> Vec<Node> {
         // symlink_metadata: never follow symlinked folders, which can loop.
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if meta.is_dir() {
-            if SKIP_DIRS.contains(&name.as_str()) {
+            if SKIP_DIRS.contains(&name.as_str()) || is_package(&path) {
                 continue;
             }
             let children = scan_children(&path, depth + 1);
@@ -173,6 +193,29 @@ mod tests {
         assert_eq!(names, ["docs", "src", "Notes.MARKDOWN", "README.md"]);
         assert_eq!(tree.children[0].children[0].name, "deep");
         assert_eq!(tree.file_count(), 4);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Security review: app bundles are folders full of text files; they
+    /// must never be listed (where "Open in Finder" would launch them).
+    #[test]
+    fn packages_are_never_listed() {
+        let root = temp_tree("packages");
+        fs::create_dir_all(root.join("Evil.app/Contents/Resources")).unwrap();
+        fs::write(root.join("Evil.app/Contents/Resources/x.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("Installer.PKG")).unwrap();
+        fs::write(root.join("Installer.PKG/notes.txt"), "x").unwrap();
+        // A bundle without a telling extension is spotted by its Info.plist.
+        fs::create_dir_all(root.join("Sneaky/Contents")).unwrap();
+        fs::write(root.join("Sneaky/Contents/Info.plist"), "x").unwrap();
+        fs::write(root.join("Sneaky/Contents/readme.md"), "x").unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/a.md"), "x").unwrap();
+        let names: Vec<_> = scan(&root).children.iter().map(|n| n.name.clone()).collect();
+        assert_eq!(names, ["docs"]);
+        assert!(is_package(&root.join("Evil.app")));
+        assert!(is_package(&root.join("Sneaky")));
+        assert!(!is_package(&root.join("docs")));
         fs::remove_dir_all(&root).unwrap();
     }
 
