@@ -15,8 +15,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{ImportTheme, MainWindow};
+use gpui_kit::component::tooltip::Tooltip;
 use crate::fonts;
 use crate::settings::{Settings, SettingsPane, ThemeChoice};
+
+/// The info tooltip beside Import Terminal Theme….
+const IMPORT_THEME_HELP: &str = "Change mscribe's colors to those of a macOS Terminal theme (a .terminal file). \
+     You can find these themes online, or export one from Terminal: Settings › Profiles, \
+     select a profile, then ⋯ › Export…";
 
 /// A font in a picker, drawn in its own typeface.
 #[derive(Clone)]
@@ -349,18 +355,21 @@ impl SettingsWindow {
             .child(row("Theme:", list))
             .child(row(
                 "",
-                Button::new("import-theme")
-                    .label("Import Terminal Theme…")
-                    .small()
-                    .outline()
-                    .tooltip(
-                        "Change mscribe's colors to those of a macOS Terminal theme (a .terminal file). \
-                         You can find these themes online, or export one from Terminal: \
-                         Settings › Profiles, select a profile, then ⋯ › Export…",
-                    )
-                    .on_click(cx.listener(
-                    |this, _, _, cx| this.with_main(cx, |main, window, cx| main.import_theme(&ImportTheme, window, cx)),
-                )),
+h_flex()
+                    .gap_2()
+                    .child(Button::new("import-theme").label("Import Terminal Theme…").small().outline().on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.with_main(cx, |main, window, cx| main.import_theme(&ImportTheme, window, cx))
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .id("import-theme-info")
+                            .child(Icon::new(IconName::Info).size_4().text_color(cx.theme().muted_foreground))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(IMPORT_THEME_HELP).max_w(px(260.)).build(window, cx)
+                            }),
+                    ),
             ))
             .child(row(
                 "",
