@@ -452,7 +452,7 @@ impl MainWindow {
         menu = menu.separator();
         if target.is_root {
             let p = path.clone();
-            menu.item(item("Remove from Sidebar", Box::new(move |this, _, cx| this.remove_folder(&p, cx))))
+            menu.item(item("Remove from Sidebar", Box::new(move |this, window, cx| this.remove_folder(&p, window, cx))))
         } else {
             let p = path.clone();
             let _ = name;
@@ -545,9 +545,9 @@ impl MainWindow {
                             .xsmall()
                             .ghost()
                             .tooltip("Remove from sidebar (files are not touched)")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.remove_folder(&remove_path, cx);
+                                this.remove_folder(&remove_path, window, cx);
                             })),
                     )
                 })

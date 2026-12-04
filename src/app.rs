@@ -242,12 +242,29 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn remove_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.folders.retain(|f| f.path != path);
-        self.settings.folders.retain(|p| p != path);
-        self.save_settings();
-        self.refresh_watches();
-        cx.notify();
+    /// Remove a folder from the sidebar (its files aren't touched). A
+    /// document open from it closes too, after asking about unsaved changes,
+    /// unless another sidebar folder still contains it.
+    fn remove_folder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.to_path_buf();
+        let closes_open = self.file.as_ref().is_some_and(|f| {
+            f.starts_with(&path) && !self.folders.iter().any(|o| o.path != path && f.starts_with(&o.path))
+        });
+        let go = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if closes_open {
+                this.clear_document(window, cx);
+            }
+            this.folders.retain(|f| f.path != path);
+            this.settings.folders.retain(|p| *p != path);
+            this.save_settings();
+            this.refresh_watches();
+            cx.notify();
+        };
+        if closes_open {
+            self.confirm_discard(window, cx, go);
+        } else {
+            go(self, window, cx);
+        }
     }
 
     /// Scan a folder on a background thread.
