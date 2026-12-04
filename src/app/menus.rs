@@ -25,6 +25,10 @@ actions!(
         ActualSize,
         ShowHelp,
         ReportIssue,
+        DuplicateDocument,
+        RenameDocument,
+        MoveDocument,
+        ShowDocumentInFinder,
     ]
 );
 
@@ -83,6 +87,11 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Close", CloseWindow),
             MenuItem::action("Save", Save),
+            MenuItem::action("Duplicate", DuplicateDocument),
+            MenuItem::action("Rename…", RenameDocument),
+            MenuItem::action("Move To…", MoveDocument),
+            MenuItem::separator(),
+            MenuItem::action("Show in Finder", ShowDocumentInFinder),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),

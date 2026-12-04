@@ -1,8 +1,10 @@
-//! Folder scanning: find the Markdown files inside a folder the user added.
+//! Folder scanning: find the text files (Markdown and others) inside a
+//! folder the user added.
 //!
 //! Folders are read where they are. Nothing is moved, copied or indexed into
-//! a vault. Sub-folders with no Markdown anywhere below them are left out,
-//! as are hidden folders and common build or dependency folders.
+//! a vault. Sub-folders with no text files anywhere below them are left out,
+//! as are hidden folders and common build or dependency folders. Images,
+//! PDFs, apps and other binary files are never listed: mscribe is for text.
 
 use std::path::{Path, PathBuf};
 
@@ -28,7 +30,7 @@ pub struct Node {
 }
 
 impl Node {
-    /// Number of Markdown files at or below this node.
+    /// Number of listed (text) files at or below this node.
     pub fn file_count(&self) -> usize {
         match self.kind {
             NodeKind::File => 1,
@@ -43,8 +45,57 @@ pub fn is_markdown(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdown" | "mkd"))
 }
 
-/// Scan `root` for Markdown files. Returns a folder node even when it holds
-/// no Markdown, so an empty folder still shows in the sidebar.
+/// File extensions listed in the sidebar and opened in mscribe as text.
+const TEXT_EXTENSIONS: &[&str] = &[
+    "txt", "text", "log", "csv", "tsv", "json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf",
+    "env", "properties", "xml", "html", "htm", "css", "scss", "less", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+    "rs", "py", "rb", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "m", "mm", "cs", "sh",
+    "bash", "zsh", "fish", "ps1", "sql", "graphql", "proto", "lua", "r", "pl", "php", "tex", "bib", "rst",
+    "adoc", "org", "lock", "gradle", "diff", "patch", "vim", "el", "hs", "ex", "exs", "erl", "clj", "dart",
+    "zig", "nim", "vue", "svelte",
+];
+
+/// Files without an extension that are text by convention.
+const TEXT_NAMES: &[&str] = &[
+    "LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS", "CONTRIBUTORS", "README", "CHANGELOG", "CHANGES",
+    "TODO", "Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfile", "Brewfile", "Justfile", "Vagrantfile",
+];
+
+/// Whether a file is listed in the sidebar: Markdown, or a known text type
+/// by its name. (Opening checks the contents too; see [`read_text`].)
+pub fn is_text_name(path: &Path) -> bool {
+    if is_markdown(path) {
+        return true;
+    }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        return TEXT_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str());
+    }
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| TEXT_NAMES.contains(&n))
+}
+
+/// Largest file mscribe opens.
+const MAX_TEXT_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Read a file as text, refusing binary files, files that aren't UTF-8, and
+/// very large files. The error is a short reason for the status bar.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("it isn't a file".into());
+    }
+    if meta.len() > MAX_TEXT_BYTES {
+        return Err(format!("it's larger than {} MB", MAX_TEXT_BYTES / 1024 / 1024));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    // A NUL byte early on means binary data, not text.
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Err("it isn't a text file".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".into())
+}
+
+/// Scan `root` for text files. Returns a folder node even when it holds
+/// none, so an empty folder still shows in the sidebar.
 pub fn scan(root: &Path) -> Node {
     let name = root
         .file_name()
@@ -77,7 +128,7 @@ fn scan_children(dir: &Path, depth: usize) -> Vec<Node> {
             if !children.is_empty() {
                 folders.push(Node { name, path, kind: NodeKind::Folder, children });
             }
-        } else if is_markdown(&path) {
+        } else if is_text_name(&path) {
             files.push(Node { name, path, kind: NodeKind::File, children: Vec::new() });
         }
     }
@@ -111,16 +162,37 @@ mod tests {
         fs::write(root.join("Notes.MARKDOWN"), "x").unwrap();
         fs::write(root.join("docs/deep/a.md"), "x").unwrap();
         fs::write(root.join("src/main.rs"), "x").unwrap();
+        fs::create_dir_all(root.join("images")).unwrap();
+        fs::write(root.join("images/photo.png"), "x").unwrap();
         fs::write(root.join(".git/HEAD.md"), "x").unwrap();
         fs::write(root.join("node_modules/pkg/README.md"), "x").unwrap();
 
         let tree = scan(&root);
         let names: Vec<_> = tree.children.iter().map(|n| n.name.as_str()).collect();
-        // Folders first; src (no Markdown), .git and node_modules are left out.
-        assert_eq!(names, ["docs", "Notes.MARKDOWN", "README.md"]);
+        // Folders first. images (only a PNG), .git and node_modules are left out.
+        assert_eq!(names, ["docs", "src", "Notes.MARKDOWN", "README.md"]);
         assert_eq!(tree.children[0].children[0].name, "deep");
-        assert_eq!(tree.file_count(), 3);
+        assert_eq!(tree.file_count(), 4);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn text_files_and_binaries() {
+        for name in ["a.md", "b.json", "c.TOML", "LICENSE", "Makefile", "x.rs", "notes.txt"] {
+            assert!(is_text_name(Path::new(name)), "{name}");
+        }
+        for name in ["a.png", "b.pdf", "c.app", "d.zip", "LICENSE.bin", "noext"] {
+            assert!(!is_text_name(Path::new(name)), "{name}");
+        }
+        let dir = temp_tree("read");
+        fs::write(dir.join("ok.txt"), "héllo").unwrap();
+        fs::write(dir.join("bin.txt"), [0x89u8, b'P', b'N', b'G', 0, 1, 2]).unwrap();
+        fs::write(dir.join("latin1.txt"), [b'c', b'a', b'f', 0xE9]).unwrap();
+        assert_eq!(read_text(&dir.join("ok.txt")).unwrap(), "héllo");
+        assert_eq!(read_text(&dir.join("bin.txt")).unwrap_err(), "it isn't a text file");
+        assert_eq!(read_text(&dir.join("latin1.txt")).unwrap_err(), "it isn't UTF-8 text");
+        assert!(read_text(&dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

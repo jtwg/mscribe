@@ -1,10 +1,11 @@
 //! The main mscribe window: folder sidebar, editor, live preview.
 
 mod menus;
+mod sidebar;
 mod vim_adapter;
 
 pub use menus::{key_bindings, register_app_actions};
-use menus::{ActualSize, Bigger, CloseWindow, Smaller};
+use menus::{ActualSize, Bigger, CloseWindow, DuplicateDocument, MoveDocument, RenameDocument, ShowDocumentInFinder, Smaller};
 pub use menus::ShowSettings;
 
 use std::collections::HashSet;
@@ -27,7 +28,7 @@ use gpui_kit::*;
 
 use crate::disk::{self, DiskAction};
 use crate::fonts;
-use crate::library::{self, Node, NodeKind};
+use crate::library::{self, Node};
 use crate::links::{self, FileRisk, LinkTarget};
 use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
 use crate::terminal_theme::MarkdownPalette;
@@ -72,6 +73,8 @@ struct Folder {
     path: PathBuf,
     /// `None` while the first scan is running.
     tree: Option<Node>,
+    /// The folder no longer exists (found by the background scan).
+    missing: bool,
 }
 
 /// Something another app did to the open file.
@@ -79,17 +82,6 @@ enum DiskNotice {
     /// Changed on disk while there were unsaved edits; holds the disk text.
     Changed(String),
     Deleted,
-}
-
-/// One visible row of the sidebar tree.
-struct Row {
-    depth: usize,
-    name: String,
-    path: PathBuf,
-    kind: NodeKind,
-    is_root: bool,
-    expanded: bool,
-    count: usize,
 }
 
 pub struct MainWindow {
@@ -125,6 +117,12 @@ pub struct MainWindow {
     preview_scroll: ScrollHandle,
     /// A heading to jump to once the file being opened has loaded.
     pending_anchor: Option<String>,
+    /// The open file isn't Markdown: shown in the editor only.
+    plain_text: bool,
+    /// A sidebar row being renamed in place.
+    rename: Option<sidebar::Rename>,
+    /// This window's own handle, for menus built outside a render.
+    weak_self: WeakEntity<Self>,
     /// Installed font families, read once at startup.
     installed_fonts: std::collections::BTreeSet<String>,
     /// The resolved fonts in use (a removed font falls back to the default).
@@ -158,7 +156,7 @@ impl MainWindow {
         }));
 
         let expanded = settings.folders.iter().cloned().collect();
-        let folders = settings.folders.iter().map(|p| Folder { path: p.clone(), tree: None }).collect();
+        let folders = settings.folders.iter().map(|p| Folder { path: p.clone(), tree: None, missing: false }).collect();
         let mut this = Self {
             settings,
             folders,
@@ -182,6 +180,9 @@ impl MainWindow {
             preview,
             preview_scroll: ScrollHandle::new(),
             pending_anchor: None,
+            plain_text: false,
+            rename: None,
+            weak_self: cx.entity().downgrade(),
             installed_fonts: fonts::installed_families(cx),
             reading_family: fonts::SYSTEM_FONT.into(),
             mono_family: fonts::DEFAULT_MONO.into(),
@@ -226,7 +227,7 @@ impl MainWindow {
             }
             self.expanded.insert(path.clone());
             self.settings.folders.push(path.clone());
-            self.folders.push(Folder { path, tree: None });
+            self.folders.push(Folder { path, tree: None, missing: false });
             self.rescan(self.folders.len() - 1, cx);
         }
         self.save_settings();
@@ -246,71 +247,19 @@ impl MainWindow {
     fn rescan(&mut self, ix: usize, cx: &mut Context<Self>) {
         let path = self.folders[ix].path.clone();
         let scan_path = path.clone();
-        let task = cx.background_executor().spawn(async move { library::scan(&scan_path) });
+        let task = cx.background_executor().spawn(async move { (library::scan(&scan_path), !scan_path.is_dir()) });
         cx.spawn(async move |this, cx| {
-            let tree = task.await;
+            let (tree, missing) = task.await;
             this.update(cx, |this, cx| {
                 if let Some(folder) = this.folders.iter_mut().find(|f| f.path == path) {
                     folder.tree = Some(tree);
+                    folder.missing = missing;
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        fn walk(node: &Node, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Row>) {
-            for child in &node.children {
-                let is_open = expanded.contains(&child.path);
-                out.push(Row {
-                    depth,
-                    name: child.name.clone(),
-                    path: child.path.clone(),
-                    kind: child.kind.clone(),
-                    is_root: false,
-                    expanded: is_open,
-                    count: child.file_count(),
-                });
-                if child.kind == NodeKind::Folder && is_open {
-                    walk(child, depth + 1, expanded, out);
-                }
-            }
-        }
-        let mut rows = Vec::new();
-        for folder in &self.folders {
-            let is_open = self.expanded.contains(&folder.path);
-            rows.push(Row {
-                depth: 0,
-                name: folder
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| folder.path.display().to_string()),
-                path: folder.path.clone(),
-                kind: NodeKind::Folder,
-                is_root: true,
-                expanded: is_open,
-                count: folder.tree.as_ref().map(Node::file_count).unwrap_or(0),
-            });
-            if is_open && let Some(tree) = &folder.tree {
-                walk(tree, 1, &self.expanded, &mut rows);
-            }
-        }
-        rows
-    }
-
-    fn click_row(&mut self, path: PathBuf, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
-        match kind {
-            NodeKind::Folder => {
-                if !self.expanded.remove(&path) {
-                    self.expanded.insert(path);
-                }
-                cx.notify();
-            }
-            NodeKind::File => self.open_path(path, window, cx),
-        }
     }
 
     // ---- Files -----------------------------------------------------------
@@ -338,8 +287,12 @@ impl MainWindow {
     }
 
     fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match std::fs::read_to_string(&path) {
+        match library::read_text(&path) {
             Ok(text) => {
+                // Markdown gets the preview; other text files open editor-only.
+                self.plain_text = !library::is_markdown(&path);
+                let language = editor_language(&path);
+                self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document starts in Normal mode; command history carries over.
                 let (ex, search) = (std::mem::take(&mut self.vim.ex_history), std::mem::take(&mut self.vim.search_history));
@@ -367,9 +320,9 @@ impl MainWindow {
                     self.jump_to_anchor(&anchor, window, cx);
                 }
             }
-            Err(err) => {
+            Err(why) => {
                 self.pending_anchor = None;
-                self.status = Some(links::display_safe(&format!("Couldn't open {}: {err}", path.display())).into());
+                self.status = Some(links::display_safe(&format!("Couldn't open {}: {why}", path.display())).into());
             }
         }
         cx.notify();
@@ -431,7 +384,7 @@ impl MainWindow {
 
     fn on_disk_change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         // Sidebar: rescan folders where Markdown files or folders changed.
-        let relevant = |p: &PathBuf| library::is_markdown(p) || p.is_dir() || !p.exists();
+        let relevant = |p: &PathBuf| library::is_text_name(p) || p.is_dir() || !p.exists();
         for ix in 0..self.folders.len() {
             let root = self.folders[ix].path.clone();
             let hit = match &change {
@@ -515,20 +468,27 @@ impl MainWindow {
 
     /// Close the document (asking about unsaved changes) and show the welcome screen.
     fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard(window, cx, |this, window, cx| {
-            this.file = None;
-            this.disk_text = None;
-            this.disk_notice = None;
-            this.settings.last_file = None;
-            this.save_settings();
-            this.editor.update(cx, |e, cx| e.set_value("", window, cx));
-            this.dirty = false;
-            window.set_window_edited(false);
-            window.set_window_title("mscribe");
-            this.sync_preview(cx);
-            this.refresh_watches();
-            cx.notify();
+        self.confirm_discard(window, cx, |this, window, cx| this.clear_document(window, cx));
+    }
+
+    /// Close the document without asking, back to the welcome screen.
+    fn clear_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file = None;
+        self.disk_text = None;
+        self.disk_notice = None;
+        self.settings.last_file = None;
+        self.save_settings();
+        self.plain_text = false;
+        self.editor.update(cx, |e, cx| {
+            e.set_value("", window, cx);
+            e.set_highlighter("markdown", cx);
         });
+        self.dirty = false;
+        window.set_window_edited(false);
+        window.set_window_title("mscribe");
+        self.sync_preview(cx);
+        self.refresh_watches();
+        cx.notify();
     }
 
     fn render_disk_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -618,6 +578,7 @@ impl MainWindow {
                 }
             }
             // The real file (after symlinks) is what gets opened or shown.
+            LinkTarget::Text(path) => self.open_path(path, window, cx),
             LinkTarget::File { resolved, risk: FileRisk::Safe, .. } => cx.open_with_system(&resolved),
             LinkTarget::File { path, resolved, risk: FileRisk::Ask } => {
                 let name = Self::file_name_safe(&path);
@@ -1015,127 +976,6 @@ impl MainWindow {
 
     // ---- Rendering -------------------------------------------------------
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (fg, muted, active_bg, hover_bg) =
-            (theme.sidebar_foreground, theme.muted_foreground, theme.sidebar_accent, theme.secondary_hover);
-        let current = self.file.clone();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-
-        let rows = self.rows().into_iter().enumerate().map(|(ix, row)| {
-            let is_current = current.as_ref() == Some(&row.path);
-            let (path, kind) = (row.path.clone(), row.kind.clone());
-            let chevron = match (&row.kind, row.expanded) {
-                (NodeKind::Folder, true) => "▾",
-                (NodeKind::Folder, false) => "▸",
-                (NodeKind::File, _) => "",
-            };
-            let subtitle = row.is_root.then(|| match &home {
-                Some(h) if row.path.starts_with(h) => {
-                    format!("~/{}", row.path.strip_prefix(h).unwrap().display())
-                }
-                _ => row.path.display().to_string(),
-            });
-            let remove_path = row.path.clone();
-            h_flex()
-                .id(("row", ix))
-                .w_full()
-                .gap_1()
-                .pl(px(8. + row.depth as f32 * 14.))
-                .pr_2()
-                .py(px(3.))
-                .rounded_md()
-                .when(row.is_root, |d| d.mt_2())
-                .when(is_current, |d| d.bg(active_bg))
-                .when(!is_current, |d| d.hover(|s| s.bg(hover_bg)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.click_row(path.clone(), kind.clone(), window, cx)))
-                .child(div().w(px(12.)).text_xs().text_color(muted).child(chevron))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .truncate()
-                                .when(row.is_root, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                .child(row.name.clone()),
-                        )
-                        .children(subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(s))),
-                )
-                .when(row.kind == NodeKind::Folder && (!row.expanded || row.is_root), |d| {
-                    d.child(div().text_xs().text_color(muted).child(row.count.to_string()))
-                })
-                .when(row.is_root, |d| {
-                    d.child(
-                        Button::new(("remove", ix))
-                            .label("×")
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Remove from sidebar (files are not touched)")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.remove_folder(&remove_path, cx);
-                            })),
-                    )
-                })
-        });
-
-        v_flex()
-            .h_full()
-            .w(px(272.))
-            .flex_none()
-            .bg(theme.sidebar)
-            .text_color(fg)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .child(
-                h_flex()
-                    .px_4()
-                    .pt_3()
-                    .justify_between()
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("FOLDERS"))
-                    .child(
-                        Button::new("add-folder-icon")
-                            .label("+")
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Add Folder… (⇧⌘O)")
-                            .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("tree")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pb_2()
-                    .children(rows)
-                    .when(self.folders.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_3()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("Add any folder on your Mac. mscribe shows the Markdown files inside it and never moves or copies them."),
-                        )
-                    }),
-            )
-            .child(
-                div().p_3().border_t_1().border_color(theme.sidebar_border).child(
-                    Button::new("add-folder")
-                        .label("Add Folder…")
-                        .small()
-                        .outline()
-                        .w_full()
-                        .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
-                ),
-            )
-    }
-
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.settings.layout;
         let width = self.settings.width;
@@ -1156,7 +996,7 @@ impl MainWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
             )
             .child(div().flex_1())
-            .child(
+            .when(!self.plain_text, |bar| bar.child(
                 ButtonGroup::new("layout")
                     .outline()
                     .small()
@@ -1171,8 +1011,8 @@ impl MainWindow {
                         };
                         this.set_layout(l, cx);
                     })),
-            )
-            .child(
+            ))
+            .when(!self.plain_text, |bar| bar.child(
                 ButtonGroup::new("width")
                     .outline()
                     .small()
@@ -1187,7 +1027,7 @@ impl MainWindow {
                         };
                         this.set_width(w, cx);
                     })),
-            )
+            ))
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1341,6 +1181,9 @@ impl Render for MainWindow {
             );
         let body: AnyElement = if self.file.is_none() && !self.dirty {
             self.render_welcome(cx).into_any_element()
+        } else if self.plain_text {
+            // Other text files have no preview.
+            editor.into_any_element()
         } else {
             match self.settings.layout {
                 Layout::Edit => editor.into_any_element(),
@@ -1403,6 +1246,14 @@ impl Render for MainWindow {
             }))
             // Close asks about unsaved changes first (the window menu's other
             // windows just close).
+            .on_action(cx.listener(|this, _: &DuplicateDocument, window, cx| this.duplicate_document(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameDocument, window, cx| this.rename_document(window, cx)))
+            .on_action(cx.listener(|this, _: &MoveDocument, window, cx| this.move_document(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowDocumentInFinder, _, cx| {
+                if let Some(file) = &this.file {
+                    cx.reveal_path(file);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 this.confirm_discard(window, cx, |_, window, _| window.remove_window());
             }))
@@ -1468,5 +1319,17 @@ impl Render for MainWindow {
                     .children(self.status.clone().map(|s| div().text_color(cx.theme().danger).child(s)))
                     .children(theme_note),
             )
+    }
+}
+
+/// The syntax highlighting for a file: Markdown and Rust grammars are built
+/// in; other text files are shown without colours.
+fn editor_language(path: &Path) -> &'static str {
+    if library::is_markdown(path) {
+        return "markdown";
+    }
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("rs") => "rust",
+        _ => "text",
     }
 }

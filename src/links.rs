@@ -29,6 +29,9 @@ pub enum LinkTarget {
     Anchor(String),
     /// A Markdown file to open in mscribe, with an optional heading slug.
     Markdown { path: PathBuf, anchor: Option<String> },
+    /// Another text file (JSON, a script, LICENSE…), opened in mscribe as
+    /// text: it can be read but never runs.
+    Text(PathBuf),
     /// Another existing file: the path as linked, the real file it leads to
     /// (after symlinks), and how risky opening it is.
     File { path: PathBuf, resolved: PathBuf, risk: FileRisk },
@@ -254,6 +257,9 @@ pub fn resolve(href: &str, base: Option<&Path>) -> LinkTarget {
     if crate::library::is_markdown(&path) && path.is_file() {
         // Opened as text in mscribe, whatever it links to: nothing runs.
         LinkTarget::Markdown { path, anchor }
+    } else if crate::library::is_text_name(&path) && path.is_file() {
+        // Read as text in mscribe, never run, even if it's a script.
+        LinkTarget::Text(path)
     } else {
         let (risk, resolved) = file_risk(&path);
         LinkTarget::File { path, resolved, risk }
@@ -301,9 +307,13 @@ pub fn describe(href: &str, base: Option<&Path>) -> String {
                 match local_path(target, base) {
                     Some(p) => {
                         let p = normalize(&p);
-                        match name_risk(&p) {
-                            FileRisk::Dangerous => format!("{} (could run code)", show(&p)),
-                            _ => show(&p),
+                        if crate::library::is_text_name(&p) {
+                            show(&p)
+                        } else {
+                            match name_risk(&p) {
+                                FileRisk::Dangerous => format!("{} (could run code)", show(&p)),
+                                _ => show(&p),
+                            }
                         }
                     }
                     None => href.to_owned(),
@@ -462,6 +472,8 @@ mod tests {
         for name in ["setup.command", "x.terminal", "go.workflow", "install.pkg", "here.fileloc", "site.webloc", "run.sh"] {
             fs::write(root.join(name), "x").unwrap();
         }
+        // Text files open in mscribe as text, even scripts and executables:
+        // reading them can't run them.
         // An executable file with an innocent-looking name still runs in Terminal.
         fs::write(root.join("notes.txt"), "x").unwrap();
         {
@@ -469,12 +481,11 @@ mod tests {
             fs::set_permissions(root.join("notes.txt"), fs::Permissions::from_mode(0o755)).unwrap();
         }
         let root = root.canonicalize().unwrap();
-        for name in [
-            "setup.command", "x.terminal", "go.workflow", "install.pkg", "here.fileloc", "site.webloc", "run.sh",
-            "evil.app", "a folder", "notes.txt",
-        ] {
+        for name in ["setup.command", "x.terminal", "go.workflow", "install.pkg", "here.fileloc", "site.webloc", "evil.app", "a folder"] {
             assert_eq!(resolve(name, Some(&root)), file(root.join(name), FileRisk::Dangerous), "{name}");
         }
+        assert_eq!(resolve("run.sh", Some(&root)), LinkTarget::Text(root.join("run.sh")));
+        assert_eq!(resolve("notes.txt", Some(&root)), LinkTarget::Text(root.join("notes.txt")), "executable, but read as text");
         // Absolute paths and other letter cases are judged the same way.
         assert_eq!(
             resolve("/System/Applications/Utilities/Terminal.app", None),
@@ -550,7 +561,9 @@ mod tests {
         let resolved = |name: &str, real: &str, risk| LinkTarget::File { path: root.join(name), resolved: root.join(real), risk };
         assert_eq!(resolve("guide.pdf", Some(&root)), resolved("guide.pdf", "evil.terminal", FileRisk::Dangerous));
         assert_eq!(resolve("chain.png", Some(&root)), resolved("chain.png", "evil.terminal", FileRisk::Dangerous), "two links deep");
-        assert_eq!(resolve("readme.txt", Some(&root)), resolved("readme.txt", "payload", FileRisk::Unknown), "unrecognised target");
+        // A text-named link opens in mscribe as text (reading never runs
+        // anything; a binary target is refused when read).
+        assert_eq!(resolve("readme.txt", Some(&root)), LinkTarget::Text(root.join("readme.txt")));
         assert_eq!(resolve("photo.pdf", Some(&root)), resolved("photo.pdf", "real.png", FileRisk::Safe), "safe on both ends");
         fs::remove_dir_all(&root).unwrap();
     }
