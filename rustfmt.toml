@@ -1,0 +1,4 @@
+# Matches the code style mscribe was written in: longer lines, and short
+# expressions kept on one line. Run `cargo fmt` before committing.
+max_width = 120
+use_small_heuristics = "Max"
