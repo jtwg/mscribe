@@ -3,13 +3,17 @@
 A Markdown reader and editor for macOS.
 
 - **Open any folder.** Add as many folders as you like, from anywhere on your Mac.
-  mscribe shows the Markdown files inside them and never moves or copies anything.
+  The sidebar lists the Markdown and other text files inside them (notes, code,
+  config files), and you can create, rename, duplicate, move and trash files there.
 - **Read wide content comfortably.** Choose a readable, wide or full reading width;
   tables that are still too wide scroll sideways, or open in their own window.
 - **Edit your way.** Source and preview side by side, or switch between them in one view.
-  Optional Vim keys, including search and replace (`:%s/…/…/g`).
+  Optional Vim keys, including search and replace (`:%s/…/…/g`). Syntax
+  highlighting for code in 35 languages, in the editor and in fenced code blocks.
+- **Make it yours.** Settings (⌘,) for text size, reading and code fonts, and line
+  spacing. Menus and shortcuts follow macOS conventions.
 - **Bring your colors.** Built-in light and dark themes, and you can import
-  macOS Terminal themes (`.terminal` files).
+  macOS Terminal themes (`.terminal` files): see [Themes](#themes).
 
 mscribe is written in Rust with [GPUI Kit](https://gpui-kit.com).
 
@@ -70,7 +74,27 @@ everything. mscribe never changes your Markdown files or folders on its own.
 
 `cargo run` starts a debug build from the source folder (`cargo run -- notes.md`
 opens a file), and `cargo test` runs the tests. Run these from inside the cloned
-folder, so the pinned Rust version is used.
+folder, so the pinned Rust version is used. Run `cargo fmt` before committing;
+`rustfmt.toml` sets the code style.
+
+## Themes
+
+mscribe can take its colors from a macOS Terminal theme. In **Settings → Appearance**,
+click **Import Terminal Theme…** and choose a `.terminal` file. Text, headings, links
+and code are colored from the theme's palette.
+
+To get a theme file:
+
+- **From Terminal:** in Terminal, choose **Settings → Profiles**, select a profile,
+  then click **⋯** below the list and choose **Export…**.
+- **Online:** many people share Terminal themes as `.terminal` files.
+
+mscribe only reads the colors from a theme file. A `.terminal` file can also contain
+a command that Terminal runs when you double-click the file, so don't open
+downloaded theme files in Terminal unless you trust them; importing them into
+mscribe is safe.
+
+If a theme's text is hard to read, turn on **Brighten dim theme text**.
 
 ## License
 
@@ -86,7 +110,8 @@ and research are all fine. Each release automatically becomes available under th
 The supported, signed build will be available on the Mac App Store.
 
 mscribe uses third-party libraries under their own licenses, including GPUI Kit
-and GPUI (Apache-2.0).
+and GPUI (Apache-2.0) and the Tree-sitter grammars used for syntax highlighting
+(MIT or Apache-2.0).
 
 ## Contributing
 
