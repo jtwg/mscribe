@@ -4418,6 +4418,11 @@ dependencies = [
  "serde",
  "serde_json",
  "trash",
+ "tree-sitter",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cmake",
+ "tree-sitter-proto",
+ "tree-sitter-swift",
  "url",
  "xattr",
 ]

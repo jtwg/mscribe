@@ -12,6 +12,7 @@ mod library;
 mod links;
 mod settings;
 mod settings_window;
+mod syntax;
 mod table_window;
 mod terminal_theme;
 mod theme_store;
@@ -124,6 +125,7 @@ fn main() {
 
         cx.bind_keys(app::key_bindings());
         app::register_app_actions(cx);
+        syntax::register_missing_highlights();
         // Settings needs the main window, which holds the settings.
         cx.on_action(|_: &app::ShowSettings, cx| {
             if let Some(main) = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.clone()) {

@@ -75,3 +75,13 @@ print(Note(title: "Hello").title)
 ```css
 .note { color: #1d4ed8; font-weight: 600; }
 ```
+
+```csharp
+public record Note(string Title);
+Console.WriteLine(new Note("Hello").Title);
+```
+
+```proto
+syntax = "proto3";
+message Note { string title = 1; }
+```
