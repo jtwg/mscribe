@@ -149,6 +149,8 @@ pub struct MarkdownPalette {
     pub emphasis: Rgb,
     pub marker: Rgb,
     pub list_marker: Rgb,
+    /// Types and classes in code.
+    pub code_type: Rgb,
     pub muted: Rgb,
     pub selection: Rgb,
     pub cursor: Rgb,
@@ -203,6 +205,7 @@ impl MarkdownPalette {
             emphasis: pick(&["ANSIMagenta", "ANSIBrightMagenta", "ANSIRed"]),
             marker: pick(&["ANSIYellow", "ANSIBrightYellow"]),
             list_marker: pick(&["ANSIRed", "ANSIBrightRed", "ANSIMagenta"]),
+            code_type: pick(&["ANSICyan", "ANSIBrightCyan", "ANSIBlue"]),
             muted,
             selection: t.get("Selection").unwrap_or_else(|| bg.mix(text, 0.25)),
             cursor: t.get("Cursor").unwrap_or(text),
@@ -281,7 +284,26 @@ impl MarkdownPalette {
                     "text.reference": { "color": h(self.link) },
                     "text.code.span": { "color": h(self.code) },
                     "text.literal": { "color": h(self.code) },
-                    "string.escape": { "color": h(self.marker) }
+                    "string.escape": { "color": h(self.marker) },
+                    // Code, in the editor and in preview code blocks.
+                    "comment": { "color": h(self.muted), "font_style": "italic" },
+                    "comment.doc": { "color": h(self.muted), "font_style": "italic" },
+                    "keyword": { "color": h(self.emphasis) },
+                    "string": { "color": h(self.code) },
+                    "string.regex": { "color": h(self.marker) },
+                    "string.special": { "color": h(self.marker) },
+                    "string.special.symbol": { "color": h(self.marker) },
+                    "number": { "color": h(self.marker) },
+                    "boolean": { "color": h(self.marker) },
+                    "constant": { "color": h(self.marker) },
+                    "function": { "color": h(self.link) },
+                    "constructor": { "color": h(self.code_type) },
+                    "type": { "color": h(self.code_type) },
+                    "property": { "color": h(self.heading) },
+                    "attribute": { "color": h(self.heading) },
+                    "tag": { "color": h(self.list_marker) },
+                    "variable.special": { "color": h(self.list_marker) },
+                    "embedded": { "color": h(fg) }
                 }
             }
         })

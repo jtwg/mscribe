@@ -1322,14 +1322,82 @@ impl Render for MainWindow {
     }
 }
 
-/// The syntax highlighting for a file: Markdown and Rust grammars are built
-/// in; other text files are shown without colours.
+/// The syntax highlighting language for a file, by name or extension. All
+/// 35 of GPUI Kit's grammars are built in; anything else is plain text.
 fn editor_language(path: &Path) -> &'static str {
     if library::is_markdown(path) {
         return "markdown";
     }
-    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    match name {
+        "Makefile" | "makefile" | "GNUmakefile" => return "make",
+        "CMakeLists.txt" => return "cmake",
+        _ => {}
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    match ext.as_deref() {
         Some("rs") => "rust",
+        Some("py" | "pyw") => "python",
+        Some("js" | "mjs" | "cjs" | "jsx") => "javascript",
+        Some("ts" | "mts" | "cts") => "typescript",
+        Some("tsx") => "tsx",
+        Some("json" | "jsonc" | "json5") => "json",
+        Some("yaml" | "yml") => "yaml",
+        Some("toml") => "toml",
+        Some("sh" | "bash" | "zsh") => "bash",
+        Some("c" | "h") => "c",
+        Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx") => "cpp",
+        Some("cs") => "csharp",
+        Some("go") => "go",
+        Some("java") => "java",
+        Some("kt" | "kts") => "kotlin",
+        Some("swift") => "swift",
+        Some("scala" | "sc") => "scala",
+        Some("rb") => "ruby",
+        Some("php") => "php",
+        Some("lua") => "lua",
+        Some("zig") => "zig",
+        Some("sql") => "sql",
+        Some("html" | "htm" | "xhtml") => "html",
+        Some("css" | "scss") => "css",
+        Some("graphql" | "gql") => "graphql",
+        Some("proto") => "proto",
+        Some("diff" | "patch") => "diff",
+        Some("ex" | "exs") => "elixir",
+        Some("erb") => "erb",
+        Some("ejs") => "ejs",
+        Some("svelte") => "svelte",
+        Some("astro") => "astro",
+        Some("mk") => "make",
         _ => "text",
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    // Explicit imports: `super::*` would bring in gpui_kit's `test` macro.
+    use super::editor_language;
+    use std::path::Path;
+
+    #[test]
+    fn files_get_their_language() {
+        for (name, lang) in [
+            ("notes.md", "markdown"),
+            ("main.rs", "rust"),
+            ("app.py", "python"),
+            ("index.TSX", "tsx"),
+            ("server.mjs", "javascript"),
+            ("config.yml", "yaml"),
+            ("Cargo.toml", "toml"),
+            ("build.zsh", "bash"),
+            ("vector.hpp", "cpp"),
+            ("query.sql", "sql"),
+            ("Makefile", "make"),
+            ("CMakeLists.txt", "cmake"),
+            ("LICENSE", "text"),
+            ("notes.txt", "text"),
+        ] {
+            assert_eq!(editor_language(Path::new(name)), lang, "{name}");
+        }
     }
 }
