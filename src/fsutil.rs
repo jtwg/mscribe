@@ -103,12 +103,17 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Copy a file to `to`, failing instead of replacing anything already there.
-/// The copy keeps the original's permissions.
+/// The copy keeps the original's permissions and extended attributes,
+/// including macOS's "downloaded from the internet" quarantine mark, so a
+/// copy of a downloaded file is still checked by Gatekeeper.
 pub fn copy_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let mut source = fs::File::open(from)?;
     let perms = source.metadata()?.permissions();
     let mut dest = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     let result = io::copy(&mut source, &mut dest).and_then(|_| dest.set_permissions(perms)).and_then(|_| dest.sync_all());
+    if result.is_ok() {
+        copy_xattrs(from, to);
+    }
     if result.is_err() {
         // Only ever the file this call created.
         let _ = fs::remove_file(to);
@@ -300,6 +305,24 @@ mod tests {
         copy_no_replace(&d.join("a.md"), &d.join("c.md")).unwrap();
         assert_eq!(fs::read_to_string(d.join("c.md")).unwrap(), "a");
         assert_eq!(fs::metadata(d.join("c.md")).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A copy of a downloaded file must keep the quarantine mark, or it would
+    /// escape Gatekeeper's checks (security review).
+    #[test]
+    fn copy_keeps_the_quarantine_mark_and_tags() {
+        let d = dir("copy-xattr");
+        fs::write(d.join("download.md"), "x").unwrap();
+        let mark = b"0083;67890abc;Safari;";
+        xattr::set(d.join("download.md"), "com.apple.quarantine", mark).unwrap();
+        xattr::set(d.join("download.md"), "com.apple.metadata:_kMDItemUserTags", b"tagged").unwrap();
+        copy_no_replace(&d.join("download.md"), &d.join("download copy.md")).unwrap();
+        assert_eq!(xattr::get(d.join("download copy.md"), "com.apple.quarantine").unwrap().as_deref(), Some(&mark[..]));
+        assert_eq!(
+            xattr::get(d.join("download copy.md"), "com.apple.metadata:_kMDItemUserTags").unwrap().as_deref(),
+            Some(&b"tagged"[..])
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 
