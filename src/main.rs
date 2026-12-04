@@ -4,6 +4,8 @@
 
 mod app;
 mod disk;
+#[cfg(test)]
+mod editor_layout_tests;
 mod fsutil;
 mod library;
 mod links;
