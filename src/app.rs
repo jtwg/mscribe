@@ -1,6 +1,11 @@
 //! The main mscribe window: folder sidebar, editor, live preview.
 
+mod menus;
 mod vim_adapter;
+
+pub use menus::{key_bindings, register_app_actions};
+use menus::{ActualSize, Bigger, CloseWindow, Smaller};
+pub use menus::ShowSettings;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -9,9 +14,8 @@ use std::rc::Rc;
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, InputEvent, Paste, RangeDecorationCollection, Redo, SelectAll, Undo,
+    Editor, EditorState, InputEvent, RangeDecorationCollection, Redo, Undo,
 };
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -22,6 +26,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::disk::{self, DiskAction};
+use crate::fonts;
 use crate::library::{self, Node, NodeKind};
 use crate::links::{self, FileRisk, LinkTarget};
 use crate::settings::{Layout, ReadingWidth, Settings, ThemeChoice};
@@ -41,9 +46,6 @@ actions!(
         ShowEdit,
         ShowSplit,
         ShowRead,
-        ToggleEditRead,
-        Wider,
-        Narrower,
         WidthReadable,
         WidthWide,
         WidthFull,
@@ -53,56 +55,13 @@ actions!(
     ]
 );
 
-/// The menu bar, with checkmarks reflecting the current settings.
-pub fn build_menus(settings: &Settings) -> Vec<Menu> {
-    let check = |name: &str, action: Box<dyn Action>, on: bool| {
-        MenuItem::Action { name: name.to_string().into(), action, os_action: None, checked: on, disabled: false }
-    };
-    let layout = settings.layout;
-    let width = settings.width;
-    vec![
-        Menu::new("mscribe").items([MenuItem::action("Quit mscribe", Quit)]),
-        Menu::new("File").items([
-            MenuItem::action("Open…", OpenFile),
-            MenuItem::action("Add Folder…", AddFolder),
-            MenuItem::separator(),
-            MenuItem::action("Save", Save),
-            MenuItem::separator(),
-            MenuItem::action("Import Terminal Theme…", ImportTheme),
-        ]),
-        Menu::new("Edit").items([
-            MenuItem::action("Undo", Undo),
-            MenuItem::action("Redo", Redo),
-            MenuItem::separator(),
-            MenuItem::action("Cut", Cut),
-            MenuItem::action("Copy", Copy),
-            MenuItem::action("Paste", Paste),
-            MenuItem::action("Select All", SelectAll),
-        ]),
-        Menu::new("View").items([
-            check("Edit", Box::new(ShowEdit), layout == Layout::Edit),
-            check("Split", Box::new(ShowSplit), layout == Layout::Split),
-            check("Read", Box::new(ShowRead), layout == Layout::Read),
-            MenuItem::action("Toggle Edit / Read", ToggleEditRead),
-            MenuItem::separator(),
-            check("Readable Width", Box::new(WidthReadable), width == ReadingWidth::Readable),
-            check("Wide", Box::new(WidthWide), width == ReadingWidth::Wide),
-            check("Full Width", Box::new(WidthFull), width == ReadingWidth::Full),
-            MenuItem::action("Wider", Wider),
-            MenuItem::action("Narrower", Narrower),
-            MenuItem::separator(),
-            check("Show Folders", Box::new(ToggleSidebar), settings.sidebar_visible),
-            check("Vim Mode", Box::new(ToggleVim), settings.vim_enabled),
-            check("Remember Vim History", Box::new(ToggleVimHistory), settings.remember_vim_history),
-        ]),
-    ]
-}
-
 impl ReadingWidth {
-    fn max(self) -> Option<Pixels> {
+    /// The column's maximum width. It scales with the text size, so a
+    /// readable line keeps about the same number of characters.
+    fn max(self, text_size: f32) -> Option<Pixels> {
         match self {
-            ReadingWidth::Readable => Some(px(720.)),
-            ReadingWidth::Wide => Some(px(1120.)),
+            ReadingWidth::Readable => Some(px(text_size * 45.)),
+            ReadingWidth::Wide => Some(px(text_size * 70.)),
             ReadingWidth::Full => None,
         }
     }
@@ -166,6 +125,11 @@ pub struct MainWindow {
     preview_scroll: ScrollHandle,
     /// A heading to jump to once the file being opened has loaded.
     pending_anchor: Option<String>,
+    /// Installed font families, read once at startup.
+    installed_fonts: std::collections::BTreeSet<String>,
+    /// The resolved fonts in use (a removed font falls back to the default).
+    reading_family: SharedString,
+    mono_family: SharedString,
     subscriptions: Vec<Subscription>,
 }
 
@@ -174,7 +138,12 @@ impl MainWindow {
     /// opened in place of the last file from the previous session.
     pub fn new(open: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
-        let editor = cx.new(|cx| EditorState::new(window, cx).language("markdown").soft_wrap(true));
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("markdown")
+                .soft_wrap(settings.wrap_lines)
+                .line_number(settings.show_line_numbers)
+        });
         let preview = cx.new(|cx| TextViewState::markdown("", cx));
         let mut subs = vec![cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
@@ -213,6 +182,9 @@ impl MainWindow {
             preview,
             preview_scroll: ScrollHandle::new(),
             pending_anchor: None,
+            installed_fonts: fonts::installed_families(cx),
+            reading_family: fonts::SYSTEM_FONT.into(),
+            mono_family: fonts::DEFAULT_MONO.into(),
             subscriptions: subs,
         };
         this.install_vim(window, cx);
@@ -890,7 +862,7 @@ impl MainWindow {
 
     /// Rebuild the menu bar so its checkmarks match the settings.
     pub(super) fn refresh_menus(&self, cx: &mut Context<Self>) {
-        cx.set_menus(build_menus(&self.settings));
+        cx.set_menus(menus::build_menus(&self.settings));
     }
 
     fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -907,17 +879,17 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn step_width(&mut self, wider: bool, cx: &mut Context<Self>) {
-        use ReadingWidth::*;
-        let order = [Readable, Wide, Full];
-        let ix = order.iter().position(|w| *w == self.settings.width).unwrap_or(0);
-        let next = if wider { order[(ix + 1).min(2)] } else { order[ix.saturating_sub(1)] };
-        self.set_width(next, cx);
+    /// Format > Font > Bigger / Smaller / Actual Size: the document text
+    /// size, remembered between launches.
+    fn set_text_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        self.settings.text_size = size;
+        self.save_settings();
+        cx.notify();
     }
 
     // ---- Themes ----------------------------------------------------------
 
-    fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.theme = choice;
         self.save_settings();
         self.apply_theme(window, cx);
@@ -935,7 +907,7 @@ impl MainWindow {
                     let config = Rc::new(config);
                     Theme::update(cx, |theme| theme.apply_config(&config));
                     self.palette = Some(palette);
-                    cx.notify();
+                    self.apply_text_settings(cx);
                     return;
                 }
                 Err(err) => self.status = Some(links::display_safe(&format!("Couldn't use theme {}: {err}", t.theme.name)).into()),
@@ -956,10 +928,11 @@ impl MainWindow {
             theme.dark_theme = dark_cfg;
         });
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
-        cx.notify();
+        // Changing the theme resets its fonts; put ours back.
+        self.apply_text_settings(cx);
     }
 
-    fn import_theme(&mut self, _: &ImportTheme, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn import_theme(&mut self, _: &ImportTheme, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -983,13 +956,55 @@ impl MainWindow {
         }).detach();
     }
 
-    fn theme_label(&self) -> SharedString {
-        match (&self.settings.theme, &self.palette) {
-            (_, Some(p)) => p.name.clone().into(),
-            (ThemeChoice::Light, _) => "Light".into(),
-            (ThemeChoice::Dark, _) => "Dark".into(),
-            _ => "System".into(),
+    // ---- For the Settings window ------------------------------------------
+
+    pub(crate) fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub(crate) fn installed_fonts(&self) -> &std::collections::BTreeSet<String> {
+        &self.installed_fonts
+    }
+
+    /// Imported themes as (id, name), sorted by name.
+    pub(crate) fn imported_themes(&self) -> Vec<(String, String)> {
+        self.themes.themes.iter().map(|t| (t.id.clone(), t.theme.name.clone())).collect()
+    }
+
+    pub(crate) fn remove_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.themes.remove(id);
+        if self.settings.theme == ThemeChoice::Imported(id.to_string()) {
+            self.set_theme(ThemeChoice::System, window, cx);
         }
+        cx.notify();
+    }
+
+    /// Change settings from the Settings window, save them, and apply them.
+    pub(crate) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), window: &mut Window, cx: &mut Context<Self>) {
+        let old_contrast = self.settings.raise_contrast;
+        change(&mut self.settings);
+        self.save_settings();
+        let (numbers, wrap) = (self.settings.show_line_numbers, self.settings.wrap_lines);
+        self.editor.update(cx, |e, cx| {
+            e.set_line_number(numbers, window, cx);
+            e.set_soft_wrap(wrap, window, cx);
+        });
+        if self.settings.raise_contrast != old_contrast {
+            self.apply_theme(window, cx);
+        }
+        self.apply_text_settings(cx);
+        self.refresh_menus(cx);
+    }
+
+    /// Resolve the chosen fonts against what's installed and apply them. The
+    /// theme's monospace family is what code blocks in the preview use.
+    fn apply_text_settings(&mut self, cx: &mut Context<Self>) {
+        self.reading_family =
+            fonts::resolve(self.settings.reading_font.as_deref(), fonts::SYSTEM_FONT, &self.installed_fonts);
+        self.mono_family = fonts::resolve(self.settings.mono_font.as_deref(), fonts::DEFAULT_MONO, &self.installed_fonts);
+        let mono = self.mono_family.clone();
+        Theme::update(cx, |theme| theme.mono_font_family = mono);
+        cx.notify();
     }
 
     fn save_settings(&mut self) {
@@ -1124,11 +1139,6 @@ impl MainWindow {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.settings.layout;
         let width = self.settings.width;
-        let view = cx.entity().downgrade();
-        let choice = self.settings.theme.clone();
-        let imported: Vec<(String, String)> =
-            self.themes.themes.iter().map(|t| (t.id.clone(), t.theme.name.clone())).collect();
-        let raise = self.settings.raise_contrast;
 
         h_flex()
             .gap_3()
@@ -1178,49 +1188,6 @@ impl MainWindow {
                         this.set_width(w, cx);
                     })),
             )
-            .child(
-                Button::new("theme")
-                    .label(format!("Theme: {} ▾", self.theme_label()))
-                    .small()
-                    .outline()
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let item = |label: String, checked: bool, pick: ThemeChoice| {
-                            let view = view.clone();
-                            PopupMenuItem::new(label).checked(checked).on_click(move |_, window, cx| {
-                                let pick = pick.clone();
-                                view.update(cx, |this, cx| this.set_theme(pick, window, cx)).ok();
-                            })
-                        };
-                        menu = menu
-                            .item(item("Match System".into(), choice == ThemeChoice::System, ThemeChoice::System))
-                            .item(item("Light".into(), choice == ThemeChoice::Light, ThemeChoice::Light))
-                            .item(item("Dark".into(), choice == ThemeChoice::Dark, ThemeChoice::Dark));
-                        if !imported.is_empty() {
-                            menu = menu.separator().label("Imported");
-                            for (id, name) in &imported {
-                                let checked = choice == ThemeChoice::Imported(id.clone());
-                                menu = menu.item(item(name.clone(), checked, ThemeChoice::Imported(id.clone())));
-                            }
-                        }
-                        let view_contrast = view.clone();
-                        let view_import = view.clone();
-                        menu.separator()
-                            .item(PopupMenuItem::new("Brighten Dim Theme Text").checked(raise).on_click(
-                                move |_, window, cx| {
-                                    view_contrast
-                                        .update(cx, |this, cx| {
-                                            this.settings.raise_contrast = !this.settings.raise_contrast;
-                                            this.save_settings();
-                                            this.apply_theme(window, cx);
-                                        })
-                                        .ok();
-                                },
-                            ))
-                            .item(PopupMenuItem::new("Import Terminal Theme…").on_click(move |_, window, cx| {
-                                view_import.update(cx, |this, cx| this.import_theme(&ImportTheme, window, cx)).ok();
-                            }))
-                    }),
-            )
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1234,15 +1201,24 @@ impl MainWindow {
         table.overflow.x = Some(Overflow::Scroll);
         let muted = cx.theme().muted_foreground;
 
+        let size = self.settings.text_size;
         let column = div()
             .w_full()
             .mx_auto()
             .px_10()
             .py_8()
-            .when_some(self.settings.width.max(), |d, w| d.max_w(w))
+            .when_some(self.settings.width.max(size), |d, w| d.max_w(w))
+            .font_family(self.reading_family.clone())
+            .text_size(px(size))
+            .line_height(relative(self.settings.reading_line_height))
             .child(
                 TextView::new(&self.preview)
-                    .style(TextViewStyle::default().table(table))
+                    .style(
+                        TextViewStyle::default()
+                            .table(table)
+                            // Headings scale with the text size.
+                            .heading_font_size(move |level, _| px(size * fonts::heading_scale(level))),
+                    )
                     .selectable(true)
                     .on_link_click(move |href, _, window, cx| {
                         let href = href.to_string();
@@ -1354,7 +1330,15 @@ impl Render for MainWindow {
                     this.vim_undo_redo(false, 1, window, cx);
                 }
             }))
-            .child(Editor::new(&self.editor).h_full().bordered(false));
+            .child(
+                Editor::new(&self.editor)
+                    .h_full()
+                    .bordered(false)
+                    .font_family(self.mono_family.clone())
+                    // Code reads best a little smaller than prose.
+                    .text_size(px(self.settings.text_size * 0.875))
+                    .line_height(relative(self.settings.editor_line_height)),
+            );
         let body: AnyElement = if self.file.is_none() && !self.dirty {
             self.render_welcome(cx).into_any_element()
         } else {
@@ -1394,10 +1378,6 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &ShowEdit, _, cx| this.set_layout(Layout::Edit, cx)))
             .on_action(cx.listener(|this, _: &ShowSplit, _, cx| this.set_layout(Layout::Split, cx)))
             .on_action(cx.listener(|this, _: &ShowRead, _, cx| this.set_layout(Layout::Read, cx)))
-            .on_action(cx.listener(|this, _: &ToggleEditRead, _, cx| {
-                let next = if this.settings.layout == Layout::Edit { Layout::Read } else { Layout::Edit };
-                this.set_layout(next, cx);
-            }))
             .on_action(cx.listener(|this, _: &ToggleVimHistory, _, cx| {
                 let on = !this.settings.remember_vim_history;
                 this.set_remember_vim_history(on, cx);
@@ -1409,8 +1389,23 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &WidthReadable, _, cx| this.set_width(ReadingWidth::Readable, cx)))
             .on_action(cx.listener(|this, _: &WidthWide, _, cx| this.set_width(ReadingWidth::Wide, cx)))
             .on_action(cx.listener(|this, _: &WidthFull, _, cx| this.set_width(ReadingWidth::Full, cx)))
-            .on_action(cx.listener(|this, _: &Wider, _, cx| this.step_width(true, cx)))
-            .on_action(cx.listener(|this, _: &Narrower, _, cx| this.step_width(false, cx)))
+            .on_action(cx.listener(|this, _: &Bigger, _, cx| {
+                let size = fonts::step_size(this.settings.text_size, true);
+                this.set_text_size(size, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Smaller, _, cx| {
+                let size = fonts::step_size(this.settings.text_size, false);
+                this.set_text_size(size, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ActualSize, _, cx| {
+                let size = this.settings.base_text_size;
+                this.set_text_size(size, cx);
+            }))
+            // Close asks about unsaved changes first (the window menu's other
+            // windows just close).
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                this.confirm_discard(window, cx, |_, window, _| window.remove_window());
+            }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

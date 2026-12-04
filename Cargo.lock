@@ -4378,6 +4378,7 @@ name = "mscribe"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "core-text",
  "futures",
  "gpui-kit",
  "notify-debouncer-mini",

@@ -56,6 +56,12 @@ impl ThemeStore {
         self.themes.iter().find(|t| t.id == id)
     }
 
+    /// Remove an imported theme and its stored copy.
+    pub fn remove(&mut self, id: &str) {
+        self.themes.retain(|t| t.id != id);
+        let _ = std::fs::remove_file(Self::dir().join(format!("{id}.terminal")));
+    }
+
     /// Import `.terminal` files. Each is checked first, so a broken file is
     /// reported and never stored. Re-importing a theme replaces it.
     /// Returns the ids imported and a message for each file that failed.

@@ -113,7 +113,7 @@ impl MainWindow {
     }
 
     /// Turn Vim on or off.
-    pub(super) fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.vim_enabled = enabled;
         self.save_settings();
         self.vim = new_vim();
@@ -126,7 +126,7 @@ impl MainWindow {
 
     /// Turn remembering `:` and `/` history on or off. Off forgets it at
     /// once: in memory and on disk.
-    pub(super) fn set_remember_vim_history(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_remember_vim_history(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.remember_vim_history = on;
         self.save_settings();
         if !on {

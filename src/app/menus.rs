@@ -1,0 +1,164 @@
+//! The menu bar and app-wide commands, laid out per Apple's Human Interface
+//! Guidelines: mscribe, File, Edit, Format, View, Window, Help.
+
+use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use gpui_kit::*;
+
+use super::*;
+use crate::settings::{Layout, ReadingWidth, Settings};
+
+actions!(
+    mscribe,
+    [
+        About,
+        ShowSettings,
+        HideApp,
+        HideOthers,
+        ShowAllApps,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        BringAllToFront,
+        ToggleFullScreen,
+        Bigger,
+        Smaller,
+        ActualSize,
+        ShowHelp,
+        ReportIssue,
+    ]
+);
+
+/// Key bindings. Standard macOS shortcuts keep their standard meanings.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", ShowSettings, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-o", OpenFile, None),
+        KeyBinding::new("cmd-shift-o", AddFolder, None),
+        KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-=", Bigger, None),
+        KeyBinding::new("cmd-+", Bigger, None),
+        KeyBinding::new("cmd--", Smaller, None),
+        KeyBinding::new("cmd-0", ActualSize, None),
+        KeyBinding::new("cmd-1", ShowEdit, None),
+        KeyBinding::new("cmd-2", ShowSplit, None),
+        KeyBinding::new("cmd-3", ShowRead, None),
+        KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+    ]
+}
+
+/// The menu bar, reflecting the current settings.
+pub fn build_menus(settings: &Settings) -> Vec<Menu> {
+    let check = |name: &str, action: Box<dyn Action>, on: bool| MenuItem::Action {
+        name: name.to_string().into(),
+        action,
+        os_action: None,
+        checked: on,
+        disabled: false,
+    };
+    let layout = settings.layout;
+    let width = settings.width;
+    vec![
+        Menu::new("mscribe").items([
+            MenuItem::action("About mscribe", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", ShowSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide mscribe", HideApp),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAllApps),
+            MenuItem::separator(),
+            MenuItem::action("Quit mscribe", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("Open…", OpenFile),
+            MenuItem::action("Add Folder…", AddFolder),
+            MenuItem::separator(),
+            MenuItem::action("Close", CloseWindow),
+            MenuItem::action("Save", Save),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Format").items([MenuItem::submenu(Menu::new("Font").items([
+            MenuItem::action("Bigger", Bigger),
+            MenuItem::action("Smaller", Smaller),
+            MenuItem::separator(),
+            MenuItem::action("Actual Size", ActualSize),
+        ]))]),
+        Menu::new("View").items([
+            check("Edit", Box::new(ShowEdit), layout == Layout::Edit),
+            check("Split", Box::new(ShowSplit), layout == Layout::Split),
+            check("Read", Box::new(ShowRead), layout == Layout::Read),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("Reading Width").items([
+                check("Readable", Box::new(WidthReadable), width == ReadingWidth::Readable),
+                check("Wide", Box::new(WidthWide), width == ReadingWidth::Wide),
+                check("Full", Box::new(WidthFull), width == ReadingWidth::Full),
+            ])),
+            MenuItem::separator(),
+            // Show/hide items name what they will do, per the HIG.
+            MenuItem::action(if settings.sidebar_visible { "Hide Sidebar" } else { "Show Sidebar" }, ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Full Screen", ToggleFullScreen),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::separator(),
+            MenuItem::action("Bring All to Front", BringAllToFront),
+        ]),
+        Menu::new("Help").items([
+            MenuItem::action("mscribe Help", ShowHelp),
+            MenuItem::separator(),
+            MenuItem::action("Report an Issue…", ReportIssue),
+        ]),
+    ]
+}
+
+const REPO: &str = "https://github.com/jtwg/mscribe";
+
+/// App-wide commands, which work even with no mscribe window open, and the
+/// window commands for whichever window is in front (pop-out tables
+/// included). The main window handles Close itself, to ask about unsaved
+/// changes.
+pub fn register_app_actions(cx: &mut App) {
+    cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
+    cx.on_action(|_: &ShowHelp, cx| cx.open_url(&format!("{REPO}#readme")));
+    cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues")));
+    cx.on_action(|_: &About, cx| {
+        let detail = format!(
+            "Version {}\nA Markdown reader and editor for macOS.\n\nCopyright 2026 Joshua Sibelman.\nSource available under FSL-1.1-MIT.",
+            env!("CARGO_PKG_VERSION")
+        );
+        with_front_window(cx, move |window, cx| {
+            let _ = window.prompt(PromptLevel::Info, "mscribe", Some(&detail), &["OK"], cx);
+        });
+    });
+    cx.on_action(|_: &Minimize, cx| with_front_window(cx, |window, _| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| with_front_window(cx, |window, _| window.zoom_window()));
+    cx.on_action(|_: &ToggleFullScreen, cx| with_front_window(cx, |window, _| window.toggle_fullscreen()));
+    cx.on_action(|_: &CloseWindow, cx| with_front_window(cx, |window, _| window.remove_window()));
+}
+
+/// Run `f` on the frontmost mscribe window, if there is one.
+fn with_front_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+    let Some(handle) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else { return };
+    let _ = handle.update(cx, |_, window, cx| f(window, cx));
+}

@@ -4,12 +4,14 @@
 
 mod app;
 mod disk;
+mod fonts;
 #[cfg(test)]
 mod editor_layout_tests;
 mod fsutil;
 mod library;
 mod links;
 mod settings;
+mod settings_window;
 mod table_window;
 mod terminal_theme;
 mod theme_store;
@@ -18,10 +20,7 @@ mod watcher;
 
 use gpui_kit::*;
 
-use app::{
-    AddFolder, MainWindow, Narrower, OpenFile, Quit, Save, ShowEdit, ShowRead, ShowSplit, ToggleEditRead,
-    ToggleSidebar, Wider,
-};
+use app::MainWindow;
 
 /// The file named on the command line, if any: `mscribe notes.md`.
 fn file_argument() -> Result<Option<std::path::PathBuf>, String> {
@@ -121,19 +120,14 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
 
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-shift-o", AddFolder, None),
-            KeyBinding::new("cmd-o", OpenFile, None),
-            KeyBinding::new("cmd-s", Save, None),
-            KeyBinding::new("cmd-1", ShowEdit, None),
-            KeyBinding::new("cmd-2", ShowSplit, None),
-            KeyBinding::new("cmd-3", ShowRead, None),
-            KeyBinding::new("cmd-e", ToggleEditRead, None),
-            KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
-            KeyBinding::new("cmd-=", Wider, None),
-            KeyBinding::new("cmd--", Narrower, None),
-        ]);
+        cx.bind_keys(app::key_bindings());
+        app::register_app_actions(cx);
+        // Settings needs the main window, which holds the settings.
+        cx.on_action(|_: &app::ShowSettings, cx| {
+            if let Some(main) = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.clone()) {
+                settings_window::SettingsWindow::open(main, cx);
+            }
+        });
 
         // Menus are built by the main window, from its settings.
 

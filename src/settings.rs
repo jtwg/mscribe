@@ -14,6 +14,15 @@ pub enum Layout {
     Read,
 }
 
+/// The pane the Settings window shows; it reopens on the last one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettingsPane {
+    #[default]
+    Text,
+    Appearance,
+    Editor,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadingWidth {
     #[default]
@@ -52,6 +61,22 @@ pub struct Settings {
     /// Keep Vim's `:` and `/` history between launches. It can contain
     /// anything searched for, so it can be turned off.
     pub remember_vim_history: bool,
+    /// Document text size in points (editor and preview), as changed by
+    /// Format > Font > Bigger / Smaller.
+    pub text_size: f32,
+    /// The size Actual Size (Cmd-0) returns to, set in Settings.
+    pub base_text_size: f32,
+    /// Font for rendered Markdown; `None` = the system font.
+    pub reading_font: Option<String>,
+    /// Fixed-width font for the editor and code; `None` = the default (Menlo).
+    pub mono_font: Option<String>,
+    /// Line height in the preview, as a multiple of the text size.
+    pub reading_line_height: f32,
+    /// Line height in the editor.
+    pub editor_line_height: f32,
+    pub show_line_numbers: bool,
+    pub wrap_lines: bool,
+    pub settings_pane: SettingsPane,
 }
 
 impl Default for Settings {
@@ -66,6 +91,15 @@ impl Default for Settings {
             last_file: None,
             vim_enabled: false,
             remember_vim_history: true,
+            text_size: 16.,
+            base_text_size: 16.,
+            reading_font: None,
+            mono_font: None,
+            reading_line_height: 1.6,
+            editor_line_height: 1.4,
+            show_line_numbers: true,
+            wrap_lines: true,
+            settings_pane: SettingsPane::Text,
         }
     }
 }
