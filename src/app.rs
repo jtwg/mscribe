@@ -326,8 +326,11 @@ impl MainWindow {
                 count: folder.tree.as_ref().map(Node::file_count).unwrap_or(0),
                 note: None,
             });
-            if is_open {
+            // A missing folder says so whether or not it is expanded.
+            let missing = !folder.path.is_dir();
+            if is_open || missing {
                 let note = match &folder.tree {
+                    _ if missing => Some("Folder not found. It may have been moved, renamed or deleted."),
                     None => Some("Scanning…"),
                     Some(tree) if tree.children.is_empty() => Some("No Markdown files"),
                     Some(tree) => {
@@ -1034,6 +1037,7 @@ impl MainWindow {
             if let Some(note) = row.note {
                 return div()
                     .pl(px(8. + row.depth as f32 * 14. + 16.))
+                    .pr_2()
                     .py(px(3.))
                     .text_xs()
                     .italic()
