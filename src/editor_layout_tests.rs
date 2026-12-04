@@ -2,8 +2,8 @@
 
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::{
-    AppContext as _, Context, DefiniteLength, Entity, IntoElement, ParentElement as _, Pixels, Render,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, px, relative,
+    AppContext as _, Context, DefiniteLength, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window, div, px, relative,
 };
 
 struct Harness {

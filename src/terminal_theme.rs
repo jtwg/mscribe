@@ -61,8 +61,7 @@ pub struct TerminalTheme {
 
 impl TerminalTheme {
     pub fn load(path: &Path) -> Result<Self> {
-        let value = plist::Value::from_file(path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let value = plist::Value::from_file(path).with_context(|| format!("reading {}", path.display()))?;
         let dict = value.as_dictionary().ok_or_else(|| anyhow!("not a plist dictionary"))?;
         let name = dict
             .get("name")
@@ -162,11 +161,8 @@ impl MarkdownPalette {
     pub fn from_terminal(t: &TerminalTheme, raise_contrast: bool) -> Self {
         let bg = t.get("Background").expect("checked on load");
         let fallback_text = if bg.is_dark() { Rgb(0xE0, 0xE0, 0xE0) } else { Rgb(0x20, 0x20, 0x20) };
-        let mut text = t
-            .get("Text")
-            .or_else(|| t.get("ANSIWhite"))
-            .or_else(|| t.get("ANSIBrightWhite"))
-            .unwrap_or(fallback_text);
+        let mut text =
+            t.get("Text").or_else(|| t.get("ANSIWhite")).or_else(|| t.get("ANSIBrightWhite")).unwrap_or(fallback_text);
         let original_text_contrast = text.contrast(bg);
         let mut text_brightened = false;
         if raise_contrast && original_text_contrast < 4.5 {
@@ -181,17 +177,10 @@ impl MarkdownPalette {
 
         // First candidate that is readable against the background.
         let pick = |roles: &[&str]| -> Rgb {
-            roles
-                .iter()
-                .filter_map(|r| t.get(r))
-                .find(|c| c.contrast(bg) >= 3.0)
-                .unwrap_or(text)
+            roles.iter().filter_map(|r| t.get(r)).find(|c| c.contrast(bg) >= 3.0).unwrap_or(text)
         };
 
-        let muted = t
-            .get("ANSIBrightBlack")
-            .filter(|c| c.contrast(bg) >= 3.5)
-            .unwrap_or_else(|| text.mix(bg, 0.4));
+        let muted = t.get("ANSIBrightBlack").filter(|c| c.contrast(bg) >= 3.5).unwrap_or_else(|| text.mix(bg, 0.4));
 
         Self {
             name: t.name.clone(),
@@ -347,8 +336,7 @@ mod tests {
             if p.text_brightened {
                 dim.push(format!("{} ({:.1}:1)", t.name, p.original_text_contrast));
             }
-            serde_json::from_value::<ThemeConfig>(p.to_theme_json())
-                .unwrap_or_else(|e| panic!("{}: {e}", t.name));
+            serde_json::from_value::<ThemeConfig>(p.to_theme_json()).unwrap_or_else(|e| panic!("{}: {e}", t.name));
         }
         eprintln!("{} themes converted; brightened: {}", themes.len(), dim.join(", "));
     }

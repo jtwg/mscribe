@@ -4,9 +4,11 @@ mod menus;
 mod sidebar;
 mod vim_adapter;
 
-pub use menus::{key_bindings, register_app_actions};
-use menus::{ActualSize, Bigger, CloseWindow, DuplicateDocument, MoveDocument, RenameDocument, ShowDocumentInFinder, Smaller};
 pub use menus::ShowSettings;
+use menus::{
+    ActualSize, Bigger, CloseWindow, DuplicateDocument, MoveDocument, RenameDocument, ShowDocumentInFinder, Smaller,
+};
+pub use menus::{key_bindings, register_app_actions};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,14 +16,11 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::input::{
-    Editor, EditorState, InputEvent, RangeDecorationCollection, Redo, Undo,
-};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecorationCollection, Redo, Undo};
 use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, h_resizable,
-    resizable_panel,
+    ActiveTheme as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, h_resizable, resizable_panel,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -228,7 +227,8 @@ impl MainWindow {
             // An app or installer is a folder too, but never a sidebar folder.
             if library::is_package(&path) {
                 self.status = Some(
-                    links::display_safe(&format!("{} is an app or package, not a folder of notes", path.display())).into(),
+                    links::display_safe(&format!("{} is an app or package, not a folder of notes", path.display()))
+                        .into(),
                 );
                 continue;
             }
@@ -299,7 +299,8 @@ impl MainWindow {
             let Ok(Ok(Some(mut paths))) = rx.await else { return };
             let Some(path) = paths.pop() else { return };
             this.update_in(cx, |this, window, cx| this.open_path(path, window, cx)).ok();
-        }).detach();
+        })
+        .detach();
     }
 
     /// Open `path`, first asking about unsaved changes.
@@ -319,7 +320,8 @@ impl MainWindow {
                 self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document starts in Normal mode; command history carries over.
-                let (ex, search) = (std::mem::take(&mut self.vim.ex_history), std::mem::take(&mut self.vim.search_history));
+                let (ex, search) =
+                    (std::mem::take(&mut self.vim.ex_history), std::mem::take(&mut self.vim.search_history));
                 self.vim = Vim::default();
                 self.vim.ex_history = ex;
                 self.vim.search_history = search;
@@ -444,7 +446,10 @@ impl MainWindow {
             }
             DiskAction::Reload(text) => {
                 self.apply_disk_text(text, window, cx);
-                self.status = Some(links::display_safe(&format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app")).into());
+                self.status = Some(
+                    links::display_safe(&format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app"))
+                        .into(),
+                );
             }
             DiskAction::Conflict(text) => self.disk_notice = Some(DiskNotice::Changed(text)),
             DiskAction::Deleted => {
@@ -607,24 +612,31 @@ impl MainWindow {
             LinkTarget::File { path, resolved, risk: FileRisk::Ask } => {
                 let name = Self::file_name_safe(&path);
                 let detail = format!("{}\n\nIt will open in its default app.", Self::target_text(&path, &resolved));
-                self.confirm_link(&format!("Open \u{201c}{name}\u{201d}?"), &detail, "Open", window, cx, move |this, cx| {
-                    // The dialog may have been open a while: the file could have
-                    // been swapped (for a symlink to something dangerous) since
-                    // the click. Open it only if it's still exactly what was shown.
-                    let (risk_now, resolved_now) = links::file_risk(&path);
-                    if risk_now == FileRisk::Ask && resolved_now == resolved {
-                        cx.open_with_system(&resolved);
-                    } else {
-                        this.status = Some(
-                            links::display_safe(&format!(
-                                "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",
-                                path.display()
-                            ))
-                            .into(),
-                        );
-                        cx.notify();
-                    }
-                });
+                self.confirm_link(
+                    &format!("Open \u{201c}{name}\u{201d}?"),
+                    &detail,
+                    "Open",
+                    window,
+                    cx,
+                    move |this, cx| {
+                        // The dialog may have been open a while: the file could have
+                        // been swapped (for a symlink to something dangerous) since
+                        // the click. Open it only if it's still exactly what was shown.
+                        let (risk_now, resolved_now) = links::file_risk(&path);
+                        if risk_now == FileRisk::Ask && resolved_now == resolved {
+                            cx.open_with_system(&resolved);
+                        } else {
+                            this.status = Some(
+                                links::display_safe(&format!(
+                                    "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",
+                                    path.display()
+                                ))
+                                .into(),
+                            );
+                            cx.notify();
+                        }
+                    },
+                );
             }
             LinkTarget::File { path, resolved, risk } => {
                 // Never opened from a link. Finder lets the user look, and open
@@ -641,8 +653,11 @@ impl MainWindow {
                         "Links only open images, PDFs, text and common document types.",
                     )
                 };
-                let detail = format!("{}\n\n{why} You can show it in Finder instead.", Self::target_text(&path, &resolved));
-                self.confirm_link(&title, &detail, "Show in Finder", window, cx, move |_, cx| cx.reveal_path(&resolved));
+                let detail =
+                    format!("{}\n\n{why} You can show it in Finder instead.", Self::target_text(&path, &resolved));
+                self.confirm_link(&title, &detail, "Show in Finder", window, cx, move |_, cx| {
+                    cx.reveal_path(&resolved)
+                });
             }
             LinkTarget::Missing(path) => {
                 self.status = Some(links::display_safe(&format!("Link target not found: {}", path.display())).into());
@@ -691,7 +706,8 @@ impl MainWindow {
     fn jump_to_anchor(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value();
         let Some(offset) = links::find_heading(&text, anchor) else {
-            self.status = Some(links::display_safe(&format!("No heading \u{201c}{anchor}\u{201d} in this document")).into());
+            self.status =
+                Some(links::display_safe(&format!("No heading \u{201c}{anchor}\u{201d} in this document")).into());
             cx.notify();
             return;
         };
@@ -712,11 +728,9 @@ impl MainWindow {
     /// Just after a file opens the preview may still be parsing it, so retry
     /// for a moment before giving up.
     fn reveal_in_preview(&mut self, source: std::ops::Range<usize>, attempts: usize, cx: &mut Context<Self>) {
-        let revealed = self.preview.update(cx, |p, cx| {
-            match p.rendered_text().range_for_source(source.clone()) {
-                Some(range) => p.reveal_range(range, cx).is_ok(),
-                None => false,
-            }
+        let revealed = self.preview.update(cx, |p, cx| match p.rendered_text().range_for_source(source.clone()) {
+            Some(range) => p.reveal_range(range, cx).is_ok(),
+            None => false,
         });
         if revealed || attempts == 0 {
             return;
@@ -754,7 +768,8 @@ impl MainWindow {
                     this.save_then(window, cx, then);
                 })
                 .ok();
-            }).detach();
+            })
+            .detach();
             return;
         };
         let text = self.editor.read(cx).value();
@@ -821,7 +836,8 @@ impl MainWindow {
                 _ => {}
             })
             .ok();
-        }).detach();
+        })
+        .detach();
     }
 
     /// Ask before the window closes with unsaved changes.
@@ -895,7 +911,10 @@ impl MainWindow {
                     self.apply_text_settings(cx);
                     return;
                 }
-                Err(err) => self.status = Some(links::display_safe(&format!("Couldn't use theme {}: {err}", t.theme.name)).into()),
+                Err(err) => {
+                    self.status =
+                        Some(links::display_safe(&format!("Couldn't use theme {}: {err}", t.theme.name)).into())
+                }
             }
         }
 
@@ -938,7 +957,8 @@ impl MainWindow {
                 cx.notify();
             })
             .ok();
-        }).detach();
+        })
+        .detach();
     }
 
     // ---- For the Settings window ------------------------------------------
@@ -965,7 +985,12 @@ impl MainWindow {
     }
 
     /// Change settings from the Settings window, save them, and apply them.
-    pub(crate) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn update_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let old_contrast = self.settings.raise_contrast;
         change(&mut self.settings);
         self.save_settings();
@@ -986,7 +1011,8 @@ impl MainWindow {
     fn apply_text_settings(&mut self, cx: &mut Context<Self>) {
         self.reading_family =
             fonts::resolve(self.settings.reading_font.as_deref(), fonts::SYSTEM_FONT, &self.installed_fonts);
-        self.mono_family = fonts::resolve(self.settings.mono_font.as_deref(), fonts::DEFAULT_MONO, &self.installed_fonts);
+        self.mono_family =
+            fonts::resolve(self.settings.mono_font.as_deref(), fonts::DEFAULT_MONO, &self.installed_fonts);
         let mono = self.mono_family.clone();
         Theme::update(cx, |theme| theme.mono_font_family = mono);
         cx.notify();
@@ -1020,38 +1046,42 @@ impl MainWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
             )
             .child(div().flex_1())
-            .when(!self.plain_text, |bar| bar.child(
-                ButtonGroup::new("layout")
-                    .outline()
-                    .small()
-                    .child(Button::new("edit").label("Edit").selected(layout == Layout::Edit))
-                    .child(Button::new("split").label("Split").selected(layout == Layout::Split))
-                    .child(Button::new("read").label("Read").selected(layout == Layout::Read))
-                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
-                        let l = match clicks.first() {
-                            Some(0) => Layout::Edit,
-                            Some(2) => Layout::Read,
-                            _ => Layout::Split,
-                        };
-                        this.set_layout(l, cx);
-                    })),
-            ))
-            .when(!self.plain_text, |bar| bar.child(
-                ButtonGroup::new("width")
-                    .outline()
-                    .small()
-                    .child(Button::new("readable").label("Readable").selected(width == ReadingWidth::Readable))
-                    .child(Button::new("wide").label("Wide").selected(width == ReadingWidth::Wide))
-                    .child(Button::new("full").label("Full").selected(width == ReadingWidth::Full))
-                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
-                        let w = match clicks.first() {
-                            Some(1) => ReadingWidth::Wide,
-                            Some(2) => ReadingWidth::Full,
-                            _ => ReadingWidth::Readable,
-                        };
-                        this.set_width(w, cx);
-                    })),
-            ))
+            .when(!self.plain_text, |bar| {
+                bar.child(
+                    ButtonGroup::new("layout")
+                        .outline()
+                        .small()
+                        .child(Button::new("edit").label("Edit").selected(layout == Layout::Edit))
+                        .child(Button::new("split").label("Split").selected(layout == Layout::Split))
+                        .child(Button::new("read").label("Read").selected(layout == Layout::Read))
+                        .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                            let l = match clicks.first() {
+                                Some(0) => Layout::Edit,
+                                Some(2) => Layout::Read,
+                                _ => Layout::Split,
+                            };
+                            this.set_layout(l, cx);
+                        })),
+                )
+            })
+            .when(!self.plain_text, |bar| {
+                bar.child(
+                    ButtonGroup::new("width")
+                        .outline()
+                        .small()
+                        .child(Button::new("readable").label("Readable").selected(width == ReadingWidth::Readable))
+                        .child(Button::new("wide").label("Wide").selected(width == ReadingWidth::Wide))
+                        .child(Button::new("full").label("Full").selected(width == ReadingWidth::Full))
+                        .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                            let w = match clicks.first() {
+                                Some(1) => ReadingWidth::Wide,
+                                Some(2) => ReadingWidth::Full,
+                                _ => ReadingWidth::Readable,
+                            };
+                            this.set_width(w, cx);
+                        })),
+                )
+            })
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1059,7 +1089,8 @@ impl MainWindow {
         let base = self.document_dir();
         let tooltip_base = base.clone();
         // Images may come only from the document's folder and the sidebar folders.
-        let image_roots: Vec<PathBuf> = base.iter().cloned().chain(self.folders.iter().map(|f| f.path.clone())).collect();
+        let image_roots: Vec<PathBuf> =
+            base.iter().cloned().chain(self.folders.iter().map(|f| f.path.clone())).collect();
         let scroll = self.preview_scroll.clone();
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
@@ -1096,7 +1127,9 @@ impl MainWindow {
                         links::ImageDecision::Data => ImageSource::from(uri.clone()),
                         // Web images and anything outside the allowed folders
                         // show nothing, whatever GPUI could fetch.
-                        links::ImageDecision::Blocked => ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked")),
+                        links::ImageDecision::Blocked => {
+                            ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked"))
+                        }
                     })
                     .on_reveal(move |bounds, window, _| {
                         // Bring the heading near the top of the preview.
@@ -1319,8 +1352,7 @@ impl Render for MainWindow {
                                 let mut chars = after.chars();
                                 let under: String = chars.next().map(String::from).unwrap_or_else(|| " ".into());
                                 let rest: String = chars.collect();
-                                line.child(div().bg(caret).text_color(cx.theme().background).child(under))
-                                    .child(rest)
+                                line.child(div().bg(caret).text_color(cx.theme().background).child(under)).child(rest)
                             }
                             None => line,
                         };

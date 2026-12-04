@@ -514,10 +514,9 @@ impl Vim {
                         };
                         match pattern::find(ctx.text, ctx.cursor, &re, forward) {
                             Some(pos) => Outcome::at(pos),
-                            None => Outcome {
-                                message: Some(format!("Pattern not found: {needle}")),
-                                ..Outcome::handled()
-                            },
+                            None => {
+                                Outcome { message: Some(format!("Pattern not found: {needle}")), ..Outcome::handled() }
+                            }
                         }
                     }
                 }
@@ -633,7 +632,8 @@ impl Vim {
         }
         let new = splice(text, &(start..end), &block);
         let cursor = t::first_non_blank(&new, start + last.unwrap_or(0));
-        let message = (n > 1).then(|| format!("{} on {}", plural(n, "substitution", "substitutions"), plural(lines, "line", "lines")));
+        let message = (n > 1)
+            .then(|| format!("{} on {}", plural(n, "substitution", "substitutions"), plural(lines, "line", "lines")));
         Outcome { edit: Some((start..end, block)), cursor: Some(cursor), message, ..Outcome::handled() }
     }
 
@@ -680,7 +680,11 @@ impl Vim {
                 };
                 let col = *self.want_col.get_or_insert_with(|| t::column(text, c));
                 let start = t::line_start_of(text, target);
-                let p = if col == usize::MAX { t::clamp_normal(text, t::line_end(text, start)) } else { t::at_column(text, start, col) };
+                let p = if col == usize::MAX {
+                    t::clamp_normal(text, t::line_end(text, start))
+                } else {
+                    t::at_column(text, start, col)
+                };
                 (p, Kind::Linewise)
             }
             Motion::WordForward(big) => {
@@ -815,10 +819,7 @@ impl Vim {
         let text = ctx.text;
         let mut span = span;
         let yanked = text[span.clone()].to_string();
-        let reg = |s: String| Register {
-            text: if linewise && !s.ends_with('\n') { s + "\n" } else { s },
-            linewise,
-        };
+        let reg = |s: String| Register { text: if linewise && !s.ends_with('\n') { s + "\n" } else { s }, linewise };
         match op {
             Operator::Yank => {
                 self.register = reg(yanked);
@@ -846,16 +847,19 @@ impl Vim {
                 if linewise {
                     // Keep one line, with the first line's indentation.
                     let first = span.start;
-                    let indent: String = text[first..t::line_end(text, first)]
-                        .chars()
-                        .take_while(|c| *c == ' ' || *c == '\t')
-                        .collect();
-                    let end = if span.end > span.start && text[..span.end].ends_with('\n') { span.end - 1 } else { span.end };
+                    let indent: String =
+                        text[first..t::line_end(text, first)].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                    let end =
+                        if span.end > span.start && text[..span.end].ends_with('\n') { span.end - 1 } else { span.end };
                     let range = first..end;
                     let cursor = first + indent.len();
                     Outcome { edit: Some((range, indent)), cursor: Some(cursor), ..Outcome::handled() }
                 } else {
-                    Outcome { edit: Some((span.clone(), String::new())), cursor: Some(span.start), ..Outcome::handled() }
+                    Outcome {
+                        edit: Some((span.clone(), String::new())),
+                        cursor: Some(span.start),
+                        ..Outcome::handled()
+                    }
                 }
             }
             Operator::Indent | Operator::Outdent => {
@@ -910,7 +914,11 @@ impl Vim {
                     && t::char_at(text, n).is_some_and(|c| !c.is_whitespace())
                     && t::class(t::char_at(text, n).unwrap(), matches!(motion, Motion::WordEnd(true)))
                         == t::class(t::char_at(text, p).unwrap_or(' '), matches!(motion, Motion::WordEnd(true)));
-                p = if i == 0 && !same_word { p } else { t::word_end(text, p, matches!(motion, Motion::WordEnd(true))) };
+                p = if i == 0 && !same_word {
+                    p
+                } else {
+                    t::word_end(text, p, matches!(motion, Motion::WordEnd(true)))
+                };
             }
             Some((p, Kind::Inclusive))
         } else {
@@ -960,7 +968,9 @@ impl Vim {
                     if e2 > e {
                         e = e2;
                     } else {
-                        while s > start_line && t::char_at(text, t::prev(text, s)).is_some_and(|c| c == ' ' || c == '\t') {
+                        while s > start_line
+                            && t::char_at(text, t::prev(text, s)).is_some_and(|c| c == ' ' || c == '\t')
+                        {
                             s = t::prev(text, s);
                         }
                     }
@@ -972,9 +982,10 @@ impl Vim {
                 let le = t::line_end(text, c);
                 let line = &text[ls..le];
                 let quotes: Vec<usize> = line.char_indices().filter(|(_, q)| *q == ch).map(|(i, _)| ls + i).collect();
-                let pair = quotes.chunks(2).find(|p| p.len() == 2 && p[0] <= c && c <= p[1]).or_else(|| {
-                    quotes.chunks(2).find(|p| p.len() == 2 && p[0] > c)
-                })?;
+                let pair = quotes
+                    .chunks(2)
+                    .find(|p| p.len() == 2 && p[0] <= c && c <= p[1])
+                    .or_else(|| quotes.chunks(2).find(|p| p.len() == 2 && p[0] > c))?;
                 let (o, cl) = (pair[0], pair[1]);
                 Some(if inner { (o + 1..cl, false) } else { (o..cl + 1, false) })
             }
@@ -1151,7 +1162,8 @@ impl Vim {
                     return Outcome::handled();
                 }
                 Key::Char(ch @ ('f' | 'F' | 't' | 'T')) => {
-                    self.pending = Pending::Find { forward: ch.is_lowercase(), till: ch == 't' || ch == 'T', op: Some(op) };
+                    self.pending =
+                        Pending::Find { forward: ch.is_lowercase(), till: ch == 't' || ch == 'T', op: Some(op) };
                     return Outcome::handled();
                 }
                 Key::Char('g') => {
@@ -1320,7 +1332,8 @@ impl Vim {
                     let next_end = t::line_end(&new, next_start);
                     let rest = &new[next_start..next_end];
                     let nb = next_start + rest.len() - rest.trim_start().len();
-                    let sep = if nb == next_end || new[..e].ends_with(' ') || new[nb..].starts_with(')') { "" } else { " " };
+                    let sep =
+                        if nb == next_end || new[..e].ends_with(' ') || new[nb..].starts_with(')') { "" } else { " " };
                     new = splice(&new, &(e..nb), sep);
                     cursor = e;
                 }
@@ -1391,11 +1404,7 @@ impl Vim {
         if reg.linewise {
             let (at, ins) = if after {
                 let e = t::line_end(text, c);
-                if e >= text.len() {
-                    (e, format!("\n{}", body.trim_end_matches('\n')))
-                } else {
-                    (e + 1, body.clone())
-                }
+                if e >= text.len() { (e, format!("\n{}", body.trim_end_matches('\n'))) } else { (e + 1, body.clone()) }
             } else {
                 (t::line_start(text, c), body.clone())
             };

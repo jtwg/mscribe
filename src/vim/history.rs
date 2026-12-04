@@ -55,7 +55,13 @@ impl History {
         Self::step(&mut self.redo, &mut self.undo, current, cursor, count)
     }
 
-    fn step(from: &mut Vec<Snapshot>, to: &mut Vec<Snapshot>, current: &str, cursor: usize, count: usize) -> Option<Snapshot> {
+    fn step(
+        from: &mut Vec<Snapshot>,
+        to: &mut Vec<Snapshot>,
+        current: &str,
+        cursor: usize,
+        count: usize,
+    ) -> Option<Snapshot> {
         let mut now = Snapshot { text: current.to_owned(), cursor };
         let mut moved = false;
         for _ in 0..count.max(1) {

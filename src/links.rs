@@ -61,29 +61,88 @@ const SAFE_EXTENSIONS: &[&str] =
 /// path. SVG and HTML can run scripts in a browser, and spreadsheets can run
 /// formulas, so they ask rather than opening straight away.
 const ASK_EXTENSIONS: &[&str] = &[
-    "svg", "html", "htm", "xhtml", "csv", "tsv", "doc", "docx", "dot", "dotx", "rtf", "rtfd", "odt", "ods",
-    "odp", "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers", "epub", "xml", "json", "yaml", "yml",
-    "toml", "ini", "mp3", "m4a", "aac", "wav", "aiff", "flac", "mp4", "m4v", "mov",
+    "svg", "html", "htm", "xhtml", "csv", "tsv", "doc", "docx", "dot", "dotx", "rtf", "rtfd", "odt", "ods", "odp",
+    "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers", "epub", "xml", "json", "yaml", "yml", "toml", "ini",
+    "mp3", "m4a", "aac", "wav", "aiff", "flac", "mp4", "m4v", "mov",
 ];
 
 /// File types that can run code, install software, change settings or
 /// open something else when opened.
 const DANGEROUS_EXTENSIONS: &[&str] = &[
     // Apps, bundles and plug-ins.
-    "app", "appex", "bundle", "framework", "plugin", "prefpane", "kext", "xpc", "saver", "qlgenerator",
-    "mdimporter", "wdgt", "service", "action", "definition", "dylib", "so",
+    "app",
+    "appex",
+    "bundle",
+    "framework",
+    "plugin",
+    "prefpane",
+    "kext",
+    "xpc",
+    "saver",
+    "qlgenerator",
+    "mdimporter",
+    "wdgt",
+    "service",
+    "action",
+    "definition",
+    "dylib",
+    "so",
     // Scripts and shell launchers.
-    "command", "tool", "sh", "bash", "zsh", "csh", "ksh", "fish", "py", "rb", "pl", "php", "js", "jse",
-    "vbs", "ps1", "bat", "cmd", "exe", "msi", "jar", "scpt", "scptd", "applescript", "osascript",
+    "command",
+    "tool",
+    "sh",
+    "bash",
+    "zsh",
+    "csh",
+    "ksh",
+    "fish",
+    "py",
+    "rb",
+    "pl",
+    "php",
+    "js",
+    "jse",
+    "vbs",
+    "ps1",
+    "bat",
+    "cmd",
+    "exe",
+    "msi",
+    "jar",
+    "scpt",
+    "scptd",
+    "applescript",
+    "osascript",
     // Terminal profiles can run a command; workflows and shortcuts run actions.
-    "terminal", "workflow", "shortcut",
+    "terminal",
+    "workflow",
+    "shortcut",
     // Installers, disk images and configuration profiles.
-    "pkg", "mpkg", "dmg", "iso", "mobileconfig", "configprofile",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "iso",
+    "mobileconfig",
+    "configprofile",
     // Files that redirect to another location or URL, including Finder's
     // server and mail location files.
-    "fileloc", "webloc", "inetloc", "afploc", "ftploc", "mailloc", "newsloc", "atloc", "url", "desktop", "lnk",
+    "fileloc",
+    "webloc",
+    "inetloc",
+    "afploc",
+    "ftploc",
+    "mailloc",
+    "newsloc",
+    "atloc",
+    "url",
+    "desktop",
+    "lnk",
     // Plug-in and extension installers.
-    "alfredworkflow", "alfredtheme", "safariextz", "popclipext", "sketchplugin",
+    "alfredworkflow",
+    "alfredtheme",
+    "safariextz",
+    "popclipext",
+    "sketchplugin",
 ];
 
 fn extension(path: &Path) -> String {
@@ -447,13 +506,22 @@ mod tests {
     fn local_links() {
         let root = tree("local");
         let docs = root.join("docs");
-        assert_eq!(resolve("guide.md", Some(&docs)), LinkTarget::Markdown { path: docs.join("guide.md"), anchor: None });
+        assert_eq!(
+            resolve("guide.md", Some(&docs)),
+            LinkTarget::Markdown { path: docs.join("guide.md"), anchor: None }
+        );
         assert_eq!(
             resolve("./guide.md#intro", Some(&docs)),
             LinkTarget::Markdown { path: docs.join("guide.md"), anchor: Some("intro".into()) }
         );
-        assert_eq!(resolve("../README.md", Some(&docs)), LinkTarget::Markdown { path: root.join("README.md"), anchor: None });
-        assert_eq!(resolve("My%20Notes.md", Some(&docs)), LinkTarget::Markdown { path: docs.join("My Notes.md"), anchor: None });
+        assert_eq!(
+            resolve("../README.md", Some(&docs)),
+            LinkTarget::Markdown { path: root.join("README.md"), anchor: None }
+        );
+        assert_eq!(
+            resolve("My%20Notes.md", Some(&docs)),
+            LinkTarget::Markdown { path: docs.join("My Notes.md"), anchor: None }
+        );
         assert_eq!(resolve("spec.pdf", Some(&docs)), file(docs.join("spec.pdf"), FileRisk::Safe));
         assert_eq!(resolve("report.docx", Some(&docs)), file(docs.join("report.docx"), FileRisk::Ask));
         assert_eq!(resolve("nope.md", Some(&docs)), LinkTarget::Missing(docs.join("nope.md")));
@@ -469,7 +537,9 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("evil.app/Contents")).unwrap();
         fs::create_dir_all(root.join("a folder")).unwrap();
-        for name in ["setup.command", "x.terminal", "go.workflow", "install.pkg", "here.fileloc", "site.webloc", "run.sh"] {
+        for name in
+            ["setup.command", "x.terminal", "go.workflow", "install.pkg", "here.fileloc", "site.webloc", "run.sh"]
+        {
             fs::write(root.join(name), "x").unwrap();
         }
         // Text files open in mscribe as text, even scripts and executables:
@@ -481,11 +551,24 @@ mod tests {
             fs::set_permissions(root.join("notes.txt"), fs::Permissions::from_mode(0o755)).unwrap();
         }
         let root = root.canonicalize().unwrap();
-        for name in ["setup.command", "x.terminal", "go.workflow", "install.pkg", "here.fileloc", "site.webloc", "evil.app", "a folder"] {
+        for name in [
+            "setup.command",
+            "x.terminal",
+            "go.workflow",
+            "install.pkg",
+            "here.fileloc",
+            "site.webloc",
+            "evil.app",
+            "a folder",
+        ] {
             assert_eq!(resolve(name, Some(&root)), file(root.join(name), FileRisk::Dangerous), "{name}");
         }
         assert_eq!(resolve("run.sh", Some(&root)), LinkTarget::Text(root.join("run.sh")));
-        assert_eq!(resolve("notes.txt", Some(&root)), LinkTarget::Text(root.join("notes.txt")), "executable, but read as text");
+        assert_eq!(
+            resolve("notes.txt", Some(&root)),
+            LinkTarget::Text(root.join("notes.txt")),
+            "executable, but read as text"
+        );
         // Absolute paths and other letter cases are judged the same way.
         assert_eq!(
             resolve("/System/Applications/Utilities/Terminal.app", None),
@@ -558,13 +641,22 @@ mod tests {
         std::os::unix::fs::symlink("real.png", root.join("photo.pdf")).unwrap();
         std::os::unix::fs::symlink("payload", root.join("readme.txt")).unwrap();
         std::os::unix::fs::symlink(root.join("guide.pdf"), root.join("chain.png")).unwrap();
-        let resolved = |name: &str, real: &str, risk| LinkTarget::File { path: root.join(name), resolved: root.join(real), risk };
+        let resolved =
+            |name: &str, real: &str, risk| LinkTarget::File { path: root.join(name), resolved: root.join(real), risk };
         assert_eq!(resolve("guide.pdf", Some(&root)), resolved("guide.pdf", "evil.terminal", FileRisk::Dangerous));
-        assert_eq!(resolve("chain.png", Some(&root)), resolved("chain.png", "evil.terminal", FileRisk::Dangerous), "two links deep");
+        assert_eq!(
+            resolve("chain.png", Some(&root)),
+            resolved("chain.png", "evil.terminal", FileRisk::Dangerous),
+            "two links deep"
+        );
         // A text-named link opens in mscribe as text (reading never runs
         // anything; a binary target is refused when read).
         assert_eq!(resolve("readme.txt", Some(&root)), LinkTarget::Text(root.join("readme.txt")));
-        assert_eq!(resolve("photo.pdf", Some(&root)), resolved("photo.pdf", "real.png", FileRisk::Safe), "safe on both ends");
+        assert_eq!(
+            resolve("photo.pdf", Some(&root)),
+            resolved("photo.pdf", "real.png", FileRisk::Safe),
+            "safe on both ends"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 

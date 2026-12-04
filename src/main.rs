@@ -6,9 +6,9 @@
 
 mod app;
 mod disk;
-mod fonts;
 #[cfg(test)]
 mod editor_layout_tests;
+mod fonts;
 mod fsutil;
 mod library;
 mod links;

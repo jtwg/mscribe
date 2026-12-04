@@ -212,11 +212,8 @@ impl MainWindow {
             let e = self.editor.read(cx);
             (e.value().to_string(), e.cursor())
         };
-        let snap = if undo {
-            self.vim_undo.undo(&text, cursor, count)
-        } else {
-            self.vim_undo.redo(&text, cursor, count)
-        };
+        let snap =
+            if undo { self.vim_undo.undo(&text, cursor, count) } else { self.vim_undo.redo(&text, cursor, count) };
         let Some(snap) = snap else {
             self.vim_message = Some(if undo { "Already at oldest change" } else { "Already at newest change" }.into());
             cx.notify();
@@ -293,11 +290,7 @@ impl MainWindow {
         if let Some((before, after)) = self.vim.command_line_parts() {
             return Some(VimStatus { mode, text: before.into(), command_line_after: Some(after.into()) });
         }
-        let text = self
-            .vim_message
-            .as_ref()
-            .map(|m| m.to_string())
-            .unwrap_or_else(|| self.vim.pending_keys());
+        let text = self.vim_message.as_ref().map(|m| m.to_string()).unwrap_or_else(|| self.vim.pending_keys());
         Some(VimStatus { mode, text: text.into(), command_line_after: None })
     }
 }

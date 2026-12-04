@@ -16,11 +16,7 @@ pub const DEFAULT_MONO: &str = "Menlo";
 
 /// The installed font families, from GPUI (which is what can actually load).
 pub fn installed_families(cx: &App) -> BTreeSet<String> {
-    cx.text_system()
-        .all_font_names()
-        .into_iter()
-        .filter(|n| !n.starts_with('.'))
-        .collect()
+    cx.text_system().all_font_names().into_iter().filter(|n| !n.starts_with('.')).collect()
 }
 
 /// Families macOS marks as fixed-width (the monospace trait, as in Font
@@ -38,20 +34,15 @@ pub fn fixed_width_families(cx: &App) -> BTreeSet<String> {
             }
         }
     }
-    flagged
-        .into_iter()
-        .filter(|name| installed.contains(name) && measures_fixed(name, cx))
-        .collect()
+    flagged.into_iter().filter(|name| installed.contains(name) && measures_fixed(name, cx)).collect()
 }
 
 /// True if "i", "W", "m", "." and "1" all have the same advance width.
 fn measures_fixed(family: &str, cx: &App) -> bool {
     let text_system = cx.text_system();
     let id = text_system.resolve_font(&font(SharedString::from(family.to_owned())));
-    let widths: Vec<f32> = "iWm.1"
-        .chars()
-        .filter_map(|c| text_system.advance(id, px(12.), c).ok().map(|s| f32::from(s.width)))
-        .collect();
+    let widths: Vec<f32> =
+        "iWm.1".chars().filter_map(|c| text_system.advance(id, px(12.), c).ok().map(|s| f32::from(s.width))).collect();
     widths.len() == 5 && widths[0] > 0. && widths.iter().all(|w| (w - widths[0]).abs() < 0.01)
 }
 

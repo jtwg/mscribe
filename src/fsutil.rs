@@ -110,7 +110,8 @@ pub fn copy_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let mut source = fs::File::open(from)?;
     let perms = source.metadata()?.permissions();
     let mut dest = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    let result = io::copy(&mut source, &mut dest).and_then(|_| dest.set_permissions(perms)).and_then(|_| dest.sync_all());
+    let result =
+        io::copy(&mut source, &mut dest).and_then(|_| dest.set_permissions(perms)).and_then(|_| dest.sync_all());
     if result.is_ok() {
         copy_xattrs(from, to);
     }
@@ -159,11 +160,7 @@ fn resolve_symlink(path: &Path) -> io::Result<PathBuf> {
         match fs::symlink_metadata(&current) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 let link = fs::read_link(&current)?;
-                current = if link.is_absolute() {
-                    link
-                } else {
-                    current.parent().unwrap_or(Path::new(".")).join(link)
-                };
+                current = if link.is_absolute() { link } else { current.parent().unwrap_or(Path::new(".")).join(link) };
             }
             _ => return Ok(current),
         }

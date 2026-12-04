@@ -55,11 +55,7 @@ pub fn line_start_of(text: &str, n: usize) -> usize {
 pub fn first_non_blank(text: &str, pos: usize) -> usize {
     let start = line_start(text, pos);
     let end = line_end(text, pos);
-    text[start..end]
-        .char_indices()
-        .find(|(_, c)| !c.is_whitespace())
-        .map(|(i, _)| start + i)
-        .unwrap_or(start)
+    text[start..end].char_indices().find(|(_, c)| !c.is_whitespace()).map(|(i, _)| start + i).unwrap_or(start)
 }
 
 /// Character column of `pos` within its line.
@@ -210,9 +206,9 @@ pub fn paragraph_back(text: &str, pos: usize) -> usize {
 /// `%`: the bracket matching the one at or after `pos` on this line.
 pub fn match_bracket(text: &str, pos: usize) -> Option<usize> {
     let end = line_end(text, pos);
-    let (mut at, open) = text[pos..end].char_indices().find_map(|(i, c)| {
-        matches!(c, '(' | ')' | '[' | ']' | '{' | '}').then_some((pos + i, c))
-    })?;
+    let (mut at, open) = text[pos..end]
+        .char_indices()
+        .find_map(|(i, c)| matches!(c, '(' | ')' | '[' | ']' | '{' | '}').then_some((pos + i, c)))?;
     let (o, c, forward) = match open {
         '(' => ('(', ')', true),
         '[' => ('[', ']', true),
@@ -248,7 +244,15 @@ pub fn match_bracket(text: &str, pos: usize) -> Option<usize> {
 /// `f`/`F`/`t`/`T` on the current line. `count` repeats the search.
 /// `repeat` is true for `;` and `,`, where a `t` match right next to the
 /// cursor is skipped so the repeat makes progress.
-pub fn find_char(text: &str, pos: usize, ch: char, forward: bool, till: bool, count: usize, repeat: bool) -> Option<usize> {
+pub fn find_char(
+    text: &str,
+    pos: usize,
+    ch: char,
+    forward: bool,
+    till: bool,
+    count: usize,
+    repeat: bool,
+) -> Option<usize> {
     let start = line_start(text, pos);
     let end = line_end(text, pos);
     let mut at = pos;
@@ -280,11 +284,7 @@ pub fn find_char(text: &str, pos: usize, ch: char, forward: bool, till: bool, co
         }
         at = p;
     }
-    Some(if till {
-        if forward { prev(text, at) } else { next(text, at) }
-    } else {
-        at
-    })
+    Some(if till { if forward { prev(text, at) } else { next(text, at) } } else { at })
 }
 
 /// The word under or after the cursor on this line, for `*` and `#`.

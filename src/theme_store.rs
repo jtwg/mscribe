@@ -97,8 +97,12 @@ impl ThemeStore {
         loop {
             let taken_by_other = match self.get(&id) {
                 Some(t) => t.theme.name != name,
-                None => dir.join(format!("{id}.terminal")).exists()
-                    && TerminalTheme::load(&dir.join(format!("{id}.terminal"))).map(|t| t.name != name).unwrap_or(true),
+                None => {
+                    dir.join(format!("{id}.terminal")).exists()
+                        && TerminalTheme::load(&dir.join(format!("{id}.terminal")))
+                            .map(|t| t.name != name)
+                            .unwrap_or(true)
+                }
             };
             if !taken_by_other {
                 return id;

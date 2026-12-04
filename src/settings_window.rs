@@ -15,9 +15,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{ImportTheme, MainWindow};
-use gpui_kit::component::tooltip::Tooltip;
 use crate::fonts;
 use crate::settings::{Settings, SettingsPane, ThemeChoice};
+use gpui_kit::component::tooltip::Tooltip;
 
 /// The info tooltip beside Import Terminal Theme….
 const IMPORT_THEME_HELP: &str = "Change mscribe's colors to those of a macOS Terminal theme (a .terminal file). \
@@ -67,8 +67,15 @@ pub struct SettingsWindow {
 }
 
 const SAMPLE: &str = "# Release notes\n\nmscribe opens any folder on your Mac and shows the Markdown inside it.\n\n## What's new\n\n- Bigger and Smaller in the Format menu\n- Inline `code` uses the fixed-width font\n";
-const EDITOR_SAMPLE: &[&str] =
-    &["# Release notes", "", "mscribe opens any folder on", "your Mac and shows the", "Markdown inside it.", "", "## What's new"];
+const EDITOR_SAMPLE: &[&str] = &[
+    "# Release notes",
+    "",
+    "mscribe opens any folder on",
+    "your Mac and shows the",
+    "Markdown inside it.",
+    "",
+    "## What's new",
+];
 
 impl SettingsWindow {
     /// Open Settings, or bring it to the front if it's already open.
@@ -85,7 +92,10 @@ impl SettingsWindow {
         let fixed_width: Vec<String> = fonts::fixed_width_families(cx).into_iter().collect();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(720.), px(620.)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some(pane_title(settings.settings_pane).into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some(pane_title(settings.settings_pane).into()),
+                ..Default::default()
+            }),
             is_resizable: false,
             is_minimizable: false,
             ..Default::default()
@@ -114,7 +124,8 @@ impl SettingsWindow {
         // A saved fixed-width font outside the list (chosen with "Show all
         // fonts") keeps the full list showing.
         let show_all_mono = settings.mono_font.as_ref().is_some_and(|f| !fixed_width.contains(f));
-        let mono_items = font_items("Menlo (default)", fonts::DEFAULT_MONO, if show_all_mono { &installed } else { &fixed_width });
+        let mono_items =
+            font_items("Menlo (default)", fonts::DEFAULT_MONO, if show_all_mono { &installed } else { &fixed_width });
         let mono_ix = selected_index(&mono_items, settings.mono_font.as_deref());
         let mono = cx.new(|cx| SelectState::new(mono_items, Some(mono_ix), window, cx).searchable(true));
 
@@ -150,7 +161,11 @@ impl SettingsWindow {
     }
 
     /// Run something on the main window that needs its window.
-    fn with_main(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static) {
+    fn with_main(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
+    ) {
         let (handle, view) = self.main.clone();
         let _ = handle.update(cx, |_, window, cx| {
             view.update(cx, |main, cx| f(main, window, cx)).ok();
@@ -179,23 +194,28 @@ impl SettingsWindow {
     // ---- Panes -------------------------------------------------------------
 
     fn render_toolbar(&self, pane: SettingsPane, cx: &mut Context<Self>) -> impl IntoElement {
-        let item = |id: &'static str, label: &'static str, icon: IconName, this_pane: SettingsPane, cx: &mut Context<Self>| {
-            let on = pane == this_pane;
-            v_flex()
-                .id(id)
-                .items_center()
-                .gap_1()
-                .px_3()
-                .py_1()
-                .min_w(px(76.))
-                .rounded_md()
-                .cursor_pointer()
-                .when(on, |d| d.bg(cx.theme().secondary_active))
-                .hover(|s| s.bg(cx.theme().secondary_hover))
-                .child(Icon::new(icon).size_5().text_color(if on { cx.theme().primary } else { cx.theme().muted_foreground }))
-                .child(div().text_xs().child(label))
-                .on_click(cx.listener(move |this, _, window, cx| this.set_pane(this_pane, window, cx)))
-        };
+        let item =
+            |id: &'static str, label: &'static str, icon: IconName, this_pane: SettingsPane, cx: &mut Context<Self>| {
+                let on = pane == this_pane;
+                v_flex()
+                    .id(id)
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .min_w(px(76.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(cx.theme().secondary_active))
+                    .hover(|s| s.bg(cx.theme().secondary_hover))
+                    .child(Icon::new(icon).size_5().text_color(if on {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    }))
+                    .child(div().text_xs().child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_pane(this_pane, window, cx)))
+            };
         h_flex()
             .justify_center()
             .gap_1()
@@ -210,7 +230,11 @@ impl SettingsWindow {
 
     fn render_text(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let stepper = |id: &'static str, value: String, down: Box<dyn Fn(&mut Settings)>, up: Box<dyn Fn(&mut Settings)>, cx: &mut Context<Self>| {
+        let stepper = |id: &'static str,
+                       value: String,
+                       down: Box<dyn Fn(&mut Settings)>,
+                       up: Box<dyn Fn(&mut Settings)>,
+                       cx: &mut Context<Self>| {
             let down = std::rc::Rc::new(down);
             let up = std::rc::Rc::new(up);
             h_flex()
@@ -233,24 +257,28 @@ impl SettingsWindow {
         };
         let clamp = |x: f32| (x.clamp(1.0, 2.4) * 10.).round() / 10.;
         let size = s.base_text_size;
-        let reading_family = fonts::resolve(s.reading_font.as_deref(), fonts::SYSTEM_FONT, &self.installed.iter().cloned().collect());
-        let mono_family = fonts::resolve(s.mono_font.as_deref(), fonts::DEFAULT_MONO, &self.installed.iter().cloned().collect());
+        let reading_family =
+            fonts::resolve(s.reading_font.as_deref(), fonts::SYSTEM_FONT, &self.installed.iter().cloned().collect());
+        let mono_family =
+            fonts::resolve(s.mono_font.as_deref(), fonts::DEFAULT_MONO, &self.installed.iter().cloned().collect());
         let show_all = self.show_all_mono;
 
         v_flex()
             .gap_3()
             .child(row(
                 "Reading font:",
-                h_flex().gap_2().child(Select::new(&self.reading).w(px(260.)).small()).child(hint("Rendered Markdown", muted)),
+                h_flex()
+                    .gap_2()
+                    .child(Select::new(&self.reading).w(px(260.)).small())
+                    .child(hint("Rendered Markdown", muted)),
             ))
             .child(row(
                 "Fixed-width font:",
-                h_flex()
-                    .gap_2()
-                    .child(Select::new(&self.mono).w(px(260.)).small())
-                    .child(Checkbox::new("all-fonts").label("Show all fonts").checked(show_all).on_click(cx.listener(
+                h_flex().gap_2().child(Select::new(&self.mono).w(px(260.)).small()).child(
+                    Checkbox::new("all-fonts").label("Show all fonts").checked(show_all).on_click(cx.listener(
                         move |this, checked: &bool, window, cx| this.set_show_all_mono(*checked, window, cx),
-                    ))),
+                    )),
+                ),
             ))
             .child(row(
                 "Text size:",
@@ -303,8 +331,10 @@ impl SettingsWindow {
                             .text_size(px(size))
                             .line_height(relative(s.reading_line_height))
                             .child(
-                                TextView::markdown("settings-sample", SAMPLE)
-                                    .style(TextViewStyle::default().heading_font_size(move |level, _| px(size * fonts::heading_scale(level)))),
+                                TextView::markdown("settings-sample", SAMPLE).style(
+                                    TextViewStyle::default()
+                                        .heading_font_size(move |level, _| px(size * fonts::heading_scale(level))),
+                                ),
                             ),
                         cx,
                     ))
@@ -314,7 +344,9 @@ impl SettingsWindow {
                             .font_family(mono_family)
                             .text_size(px(size * 0.875))
                             .line_height(relative(s.editor_line_height))
-                            .children(EDITOR_SAMPLE.iter().map(|line| div().child(if line.is_empty() { " " } else { *line }))),
+                            .children(
+                                EDITOR_SAMPLE.iter().map(|line| div().child(if line.is_empty() { " " } else { *line })),
+                            ),
                         cx,
                     )),
             )
@@ -325,10 +357,12 @@ impl SettingsWindow {
         let choice = s.theme.clone();
         let radio = |id: String, label: String, pick: ThemeChoice, cx: &mut Context<Self>| {
             let checked = choice == pick;
-            Radio::new(SharedString::from(id)).label(label).checked(checked).on_click(cx.listener(move |this, _, _, cx| {
-                let pick = pick.clone();
-                this.with_main(cx, move |main, window, cx| main.set_theme(pick, window, cx));
-            }))
+            Radio::new(SharedString::from(id)).label(label).checked(checked).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let pick = pick.clone();
+                    this.with_main(cx, move |main, window, cx| main.set_theme(pick, window, cx));
+                },
+            ))
         };
         let mut list = v_flex()
             .gap_2()
@@ -338,15 +372,14 @@ impl SettingsWindow {
         for (id, name) in themes {
             let remove_id = id.clone();
             list = list.child(
-                h_flex()
-                    .gap_2()
-                    .child(radio(format!("t-{id}"), name, ThemeChoice::Imported(id.clone()), cx))
-                    .child(Button::new(SharedString::from(format!("rm-{id}"))).label("Remove").xsmall().ghost().on_click(
+                h_flex().gap_2().child(radio(format!("t-{id}"), name, ThemeChoice::Imported(id.clone()), cx)).child(
+                    Button::new(SharedString::from(format!("rm-{id}"))).label("Remove").xsmall().ghost().on_click(
                         cx.listener(move |this, _, _, cx| {
                             let id = remove_id.clone();
                             this.with_main(cx, move |main, window, cx| main.remove_theme(&id, window, cx));
                         }),
-                    )),
+                    ),
+                ),
             );
         }
         let raise = s.raise_contrast;
@@ -366,29 +399,28 @@ impl SettingsWindow {
                         div()
                             .id("import-theme-info")
                             .child(Icon::new(IconName::Info).size_4().text_color(cx.theme().muted_foreground))
-                            .tooltip(|window, cx| {
-                                Tooltip::new(IMPORT_THEME_HELP).max_w(px(260.)).build(window, cx)
-                            }),
+                            .tooltip(|window, cx| Tooltip::new(IMPORT_THEME_HELP).max_w(px(260.)).build(window, cx)),
                     ),
             ))
             .child(row(
                 "",
-                Checkbox::new("brighten").label("Brighten dim theme text").checked(raise).on_click(
-                    cx.listener(move |this, checked: &bool, _, cx| {
+                Checkbox::new("brighten").label("Brighten dim theme text").checked(raise).on_click(cx.listener(
+                    move |this, checked: &bool, _, cx| {
                         let on = *checked;
                         this.change(cx, move |s| s.raise_contrast = on);
-                    }),
-                ),
+                    },
+                )),
             ))
     }
 
     fn render_editor(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
-        let check = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool), cx: &mut Context<Self>| {
-            Checkbox::new(id).label(label).checked(on).on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                let value = *checked;
-                this.change(cx, move |s| set(s, value));
-            }))
-        };
+        let check =
+            |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool), cx: &mut Context<Self>| {
+                Checkbox::new(id).label(label).checked(on).on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    let value = *checked;
+                    this.change(cx, move |s| set(s, value));
+                }))
+            };
         let vim = s.vim_enabled;
         let history = s.remember_vim_history;
         v_flex()
@@ -403,18 +435,27 @@ impl SettingsWindow {
                             this.with_main(cx, move |main, _, cx| main.set_vim_enabled(on, cx));
                         },
                     )))
-                    .child(Checkbox::new("vim-history").label("Remember : and / history between launches").checked(history).on_click(
-                        cx.listener(move |this, checked: &bool, _, cx| {
-                            let on = *checked;
-                            this.with_main(cx, move |main, _, cx| main.set_remember_vim_history(on, cx));
-                        }),
-                    )),
+                    .child(
+                        Checkbox::new("vim-history")
+                            .label("Remember : and / history between launches")
+                            .checked(history)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                let on = *checked;
+                                this.with_main(cx, move |main, _, cx| main.set_remember_vim_history(on, cx));
+                            })),
+                    ),
             ))
             .child(row(
                 "Editor:",
                 v_flex()
                     .gap_2()
-                    .child(check("line-numbers", "Show line numbers", s.show_line_numbers, |s, v| s.show_line_numbers = v, cx))
+                    .child(check(
+                        "line-numbers",
+                        "Show line numbers",
+                        s.show_line_numbers,
+                        |s, v| s.show_line_numbers = v,
+                        cx,
+                    ))
                     .child(check("wrap", "Wrap long lines", s.wrap_lines, |s, v| s.wrap_lines = v, cx)),
             ))
     }

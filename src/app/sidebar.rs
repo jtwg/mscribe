@@ -146,7 +146,11 @@ impl MainWindow {
 
     /// The sidebar folder a path is in, for Copy Relative Path.
     fn root_of(&self, path: &Path) -> Option<&Path> {
-        self.folders.iter().map(|f| f.path.as_path()).filter(|r| path.starts_with(r)).max_by_key(|r| r.as_os_str().len())
+        self.folders
+            .iter()
+            .map(|f| f.path.as_path())
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.as_os_str().len())
     }
 
     fn new_file(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,7 +420,8 @@ impl MainWindow {
                 Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(p.clone())))
             }));
             if !target.is_root {
-                let relative = self.root_of(&path).and_then(|r| path.strip_prefix(r).ok()).map(|r| r.display().to_string());
+                let relative =
+                    self.root_of(&path).and_then(|r| path.strip_prefix(r).ok()).map(|r| r.display().to_string());
                 if let Some(relative) = relative {
                     menu = menu.item(item(
                         "Copy Relative Path",
@@ -486,8 +491,12 @@ impl MainWindow {
             let is_current = current.as_ref() == Some(&row.path);
             let (path, kind) = (row.path.clone(), row.kind.clone());
             let icon: AnyElement = match (&row.kind, row.expanded) {
-                (NodeKind::Folder, true) => Icon::new(IconName::FolderOpen).size_4().text_color(muted).into_any_element(),
-                (NodeKind::Folder, false) => Icon::new(IconName::FolderClosed).size_4().text_color(muted).into_any_element(),
+                (NodeKind::Folder, true) => {
+                    Icon::new(IconName::FolderOpen).size_4().text_color(muted).into_any_element()
+                }
+                (NodeKind::Folder, false) => {
+                    Icon::new(IconName::FolderClosed).size_4().text_color(muted).into_any_element()
+                }
                 // Files have no icon; the gap keeps names in line with folders.
                 (NodeKind::File, _) => div().w(px(16.)).into_any_element(),
             };
@@ -522,7 +531,9 @@ impl MainWindow {
                 .when(is_current, |d| d.bg(active_bg))
                 .when(!is_current, |d| d.hover(|s| s.bg(hover_bg)))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.click_row(path.clone(), kind.clone(), window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.click_row(path.clone(), kind.clone(), window, cx)),
+                )
                 .context_menu(move |menu, _, cx| match view.upgrade() {
                     Some(view) => view.read(cx).context_menu(target.clone(), menu),
                     None => menu,
