@@ -349,7 +349,16 @@ impl SettingsWindow {
             .child(row("Theme:", list))
             .child(row(
                 "",
-                Button::new("import-theme").label("Import Terminal Theme…").small().outline().on_click(cx.listener(
+                Button::new("import-theme")
+                    .label("Import Terminal Theme…")
+                    .small()
+                    .outline()
+                    .tooltip(
+                        "Change mscribe's colors to those of a macOS Terminal theme (a .terminal file). \
+                         You can find these themes online, or export one from Terminal: \
+                         Settings › Profiles, select a profile, then ⋯ › Export…",
+                    )
+                    .on_click(cx.listener(
                     |this, _, _, cx| this.with_main(cx, |main, window, cx| main.import_theme(&ImportTheme, window, cx)),
                 )),
             ))
