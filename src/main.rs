@@ -1,6 +1,8 @@
 //! mscribe: a Markdown reader and editor for macOS.
 
 #![recursion_limit = "512"]
+// mscribe's own code has no `unsafe`; the compiler keeps it that way.
+#![forbid(unsafe_code)]
 
 mod app;
 mod disk;

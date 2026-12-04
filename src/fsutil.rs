@@ -91,19 +91,15 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// A case-only rename on a case-insensitive disk (`notes.md` to `Notes.md`)
 /// names the same file, so it's allowed.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt as _;
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
     if let (Ok(a), Ok(b)) = (fs::symlink_metadata(from), fs::symlink_metadata(to))
         && a.dev() == b.dev()
         && a.ino() == b.ino()
     {
         return fs::rename(from, to);
     }
-    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
-    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both arguments are valid NUL-terminated C strings that outlive
-    // the call; renamex_np only reads them.
-    let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    // rustix's safe wrapper for macOS's renameatx_np with RENAME_EXCL.
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
 }
 
 /// Copy a file to `to`, failing instead of replacing anything already there.
