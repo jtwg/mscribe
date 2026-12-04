@@ -1039,7 +1039,7 @@ impl MainWindow {
             .bg(cx.theme().title_bar)
             .child(
                 Button::new("sidebar")
-                    .label("☰")
+                    .icon(gpui_kit::assets::IconName::PanelLeft)
                     .small()
                     .ghost()
                     .tooltip("Show or hide folders (⌃⌘S)")
