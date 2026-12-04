@@ -615,9 +615,16 @@ fn open_folder_in_finder(path: &Path, cx: &mut App) {
         cx.reveal_path(path);
         return;
     }
-    let spawned = std::process::Command::new("/usr/bin/open").args(["-a", "Finder", "--"]).arg(path).spawn();
-    if spawned.is_err() {
-        cx.reveal_path(path);
+    match std::process::Command::new("/usr/bin/open").args(["-a", "Finder", "--"]).arg(path).spawn() {
+        // Wait for it off the main thread, so the finished process is
+        // collected rather than left behind until mscribe quits.
+        Ok(mut child) => cx
+            .background_executor()
+            .spawn(async move {
+                let _ = child.wait();
+            })
+            .detach(),
+        Err(_) => cx.reveal_path(path),
     }
 }
 
