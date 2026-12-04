@@ -355,7 +355,7 @@ impl SettingsWindow {
             .child(row("Theme:", list))
             .child(row(
                 "",
-h_flex()
+                h_flex()
                     .gap_2()
                     .child(Button::new("import-theme").label("Import Terminal Theme…").small().outline().on_click(
                         cx.listener(|this, _, _, cx| {
