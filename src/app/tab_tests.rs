@@ -221,3 +221,25 @@ fn side_by_side_documents_keep_their_own_view(cx: &mut TestAppContext) {
     assert_eq!(tab_counts(&view, cx), vec![1, 1], "no duplicate");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A closed document's event subscription goes with it.
+#[gpui_kit::test]
+fn closed_documents_leave_nothing_behind(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    for _ in 0..5 {
+        view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+        let doc = front(&view, cx);
+        doc.update_in(cx, |d, window, cx| d.request_close(window, cx));
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.all_docs().count(), 1);
+        assert_eq!(this.doc_subscriptions.len(), 1, "one subscription per open document");
+    });
+    // Joining drops the empty side's document, and its subscription.
+    view.update_in(cx, |this, window, cx| {
+        this.split_right(&SplitRight, window, cx);
+        this.split_right(&SplitRight, window, cx);
+    });
+    view.read_with(cx, |this, _| assert_eq!(this.doc_subscriptions.len(), this.all_docs().count()));
+}

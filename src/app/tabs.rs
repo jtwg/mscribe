@@ -98,7 +98,7 @@ impl MainWindow {
         let sub = cx.subscribe_in(&doc, window, |this, doc, event: &DocEvent, window, cx| {
             this.on_doc_event(doc.clone(), event, window, cx)
         });
-        self.subscriptions.push(sub);
+        self.doc_subscriptions.insert(doc.entity_id(), sub);
         doc
     }
 
@@ -291,6 +291,8 @@ impl MainWindow {
             return;
         }
         self.groups[g].tabs.remove(t);
+        // Its events no longer concern the window.
+        self.doc_subscriptions.remove(&doc);
         if self.groups[g].tabs.is_empty() {
             self.groups.remove(g);
             if self.focused_group >= self.groups.len() || (self.focused_group > g) {
@@ -496,6 +498,7 @@ impl MainWindow {
         for group in rest {
             for doc in group.tabs {
                 if doc.read(cx).is_blank() && doc.entity_id() != front {
+                    self.doc_subscriptions.remove(&doc.entity_id());
                     continue;
                 }
                 self.groups[0].tabs.push(doc);

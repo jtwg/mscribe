@@ -108,7 +108,10 @@ pub struct MainWindow {
     /// The resolved fonts in use (a removed font falls back to the default).
     reading_family: SharedString,
     mono_family: SharedString,
-    subscriptions: Vec<Subscription>,
+    /// Kept alive: window activation and light/dark changes.
+    _subscriptions: Vec<Subscription>,
+    /// Each document's event subscription, dropped when its tab closes.
+    doc_subscriptions: std::collections::HashMap<EntityId, Subscription>,
     /// The documents: one or more groups side by side, each with tabs.
     groups: Vec<tabs::Group>,
     /// The group with the focus; its active tab is the document in front.
@@ -147,7 +150,8 @@ impl MainWindow {
             installed_fonts: fonts::installed_families(cx),
             reading_family: fonts::SYSTEM_FONT.into(),
             mono_family: fonts::DEFAULT_MONO.into(),
-            subscriptions: subs,
+            _subscriptions: subs,
+            doc_subscriptions: Default::default(),
             groups: Vec::new(),
             focused_group: 0,
         };
