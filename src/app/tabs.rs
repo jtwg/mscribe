@@ -200,8 +200,7 @@ impl MainWindow {
         }
     }
 
-    /// The file shown in tab `ix` (for tests).
-    #[cfg(test)]
+    /// The file shown in tab `ix`.
     pub(super) fn tab_file(&self, ix: usize) -> Option<PathBuf> {
         match self.tabs.get(ix)? {
             None => self.file.clone(),

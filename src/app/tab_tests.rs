@@ -124,6 +124,26 @@ fn save_as_saves_the_document_it_was_opened_for(cx: &mut TestAppContext) {
         this.finish_save_as(closed, never_for_save, window, cx, |_, _, _| panic!("nothing to save"))
     });
     assert!(!never.exists(), "a closed tab's save writes nothing");
+
+    // Security review #8: a file opened into the untitled tab (which reuses
+    // its editor) while the panel is up isn't saved over.
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    let blank = view.read_with(cx, |this, _| this.editor.entity_id());
+    let notes = dir.join("notes.md");
+    std::fs::write(&notes, "some notes").unwrap();
+    let notes_for_open = notes.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(notes_for_open, window, cx));
+    view.read_with(cx, |this, _| assert_eq!(this.editor.entity_id(), blank, "the same editor, now showing notes.md"));
+    let wrong = dir.join("wrong.md");
+    let wrong_for_save = wrong.clone();
+    view.update_in(cx, move |this, window, cx| {
+        this.finish_save_as(blank, wrong_for_save, window, cx, |_, _, _| panic!("must not save"))
+    });
+    assert!(!wrong.exists(), "notes.md isn't written to the path chosen for the untitled document");
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.file.as_ref(), Some(&notes), "the tab still shows notes.md");
+        assert!(this.status.as_ref().is_some_and(|s| s.error), "and says why nothing was saved");
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -787,11 +787,11 @@ impl MainWindow {
         self.save_then(window, cx, |_, _, _| {});
     }
 
-    /// Save, asking for a location if the document has never been saved,
-    /// then run `then` if the save succeeded.
     /// The save panel for an untitled document closed with `path`: save that
     /// document (whose editor is `doc`) there, going back to its tab if
-    /// another was chosen meanwhile; if its tab was closed, do nothing.
+    /// another was chosen meanwhile. If its tab was closed, or a file was
+    /// opened into it (which reuses the editor), it's no longer the untitled
+    /// document the panel was for: nothing is saved (security review #6, #8).
     pub(super) fn finish_save_as(
         &mut self,
         doc: EntityId,
@@ -801,11 +801,18 @@ impl MainWindow {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(ix) = self.tab_with_editor(doc) else { return };
+        if self.tab_file(ix).is_some() {
+            self.status = Some(Status::error("Not saved: a file was opened in that tab while the save panel was open"));
+            cx.notify();
+            return;
+        }
         self.activate_tab(ix, window, cx);
         self.file = Some(path);
         self.save_then(window, cx, then);
     }
 
+    /// Save, asking for a location if the document has never been saved,
+    /// then run `then` if the save succeeded.
     fn save_then(
         &mut self,
         window: &mut Window,
