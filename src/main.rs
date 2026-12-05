@@ -12,6 +12,7 @@ mod fonts;
 mod fsutil;
 mod library;
 mod links;
+mod search;
 mod settings;
 mod settings_window;
 mod syntax;

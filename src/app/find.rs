@@ -1,55 +1,47 @@
-//! Find, with the standard Mac commands: Find… (⌘F), Find and Replace… (⌥⌘F),
-//! Find Next (⌘G), Find Previous (⇧⌘G) and Use Selection for Find (⌘E).
+//! Find in the open document, with the standard Mac commands: Find… (⌘F),
+//! Find and Replace… (⌥⌘F), Find Next (⌘G), Find Previous (⇧⌘G) and Use
+//! Selection for Find (⌘E).
 //!
-//! The editor has GPUI Kit's own search bar, which also replaces. The preview
-//! (Read view) gets a find bar here, with the same look of highlights: every
-//! match faintly, the current one in the selection colour. In Split view,
-//! commands go to the side that has the focus.
+//! One find bar in every view. It searches what's on screen: the Markdown
+//! source in Edit view, the rendered text in Read view, and both in Split
+//! view, where the two lists of matches are merged (see `search::merge`): a
+//! match counts once whichever side it's on, and both panes go to it.
+//! Every match is highlighted faintly and the current one in the selection
+//! colour, like the editor's own search.
 
-use std::ops::Range;
-
-use gpui_kit::assets::IconName;
-use gpui_kit::base::h_flex;
+use gpui_kit::base::{Selectable as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+};
 use gpui_kit::component::text::RangeHighlight;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 
 use super::MainWindow;
+use crate::search::{self, Hit, Matcher, Options};
 use crate::settings::Layout;
 
 actions!(mscribe, [Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind]);
 
-/// The Read view's find bar.
-pub(super) struct PreviewFind {
-    input: Entity<InputState>,
-    /// Matches, as ranges of the preview's rendered text.
-    matches: Vec<Range<usize>>,
+/// Find's state for one document window.
+#[derive(Default)]
+pub(super) struct FindState {
+    /// The find bar, when shown.
+    bar: Option<Bar>,
+    query: String,
+    options: Options,
+    hits: Vec<Hit>,
     current: Option<usize>,
+    /// Why the query can't be searched (an invalid regular expression).
+    error: Option<String>,
+    /// The editor's match highlights.
+    decorations: Option<RangeDecorationCollection>,
+}
+
+struct Bar {
+    input: Entity<InputState>,
     _subscription: Subscription,
-}
-
-/// Where `query` occurs in `text`, ignoring case. The query is plain text,
-/// never a pattern.
-pub(crate) fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    regex::RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-        .map(|re| re.find_iter(text).map(|m| m.range()).collect())
-        .unwrap_or_default()
-}
-
-/// The match to show after a fresh search: the first one at or after `from`
-/// (where the previous current match was), wrapping to the first.
-fn nearest(matches: &[Range<usize>], from: usize) -> Option<usize> {
-    if matches.is_empty() {
-        return None;
-    }
-    Some(matches.iter().position(|m| m.start >= from).unwrap_or(0))
 }
 
 /// One step forward or back from `current`, wrapping around.
@@ -65,52 +57,70 @@ fn step(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
     })
 }
 
+/// The hit to make current after searching again: the first at or after
+/// where the previous current one was, wrapping to the first.
+fn nearest(hits: &[Hit], key: (usize, usize)) -> Option<usize> {
+    if hits.is_empty() {
+        return None;
+    }
+    Some(hits.iter().position(|h| order(h) >= key).unwrap_or(0))
+}
+
+fn order(hit: &Hit) -> (usize, usize) {
+    (hit.source_pos, hit.rendered_near.unwrap_or(0))
+}
+
 impl MainWindow {
-    /// Whether find commands go to the editor rather than the preview.
-    fn find_in_editor(&self, window: &Window, cx: &App) -> bool {
+    /// Which panes are on screen: (editor, preview).
+    fn find_panes(&self) -> (bool, bool) {
         if self.plain_text {
-            return true;
+            return (true, false);
         }
         match self.settings.layout {
-            Layout::Edit => true,
-            Layout::Read => false,
-            // Split: the side with the focus. The preview's find bar counts
-            // as the preview.
-            Layout::Split => {
-                let bar_focused =
-                    self.preview_find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
-                !bar_focused && self.editor.read(cx).focus_handle(cx).contains_focused(window, cx)
-            }
+            Layout::Edit => (true, false),
+            Layout::Read => (false, true),
+            Layout::Split => (true, true),
         }
+    }
+
+    fn has_document(&self) -> bool {
+        self.file.is_some() || self.dirty
     }
 
     pub(super) fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file.is_none() && !self.dirty {
+        if !self.has_document() {
             return;
         }
-        if self.find_in_editor(window, cx) {
-            self.editor.update(cx, |e, cx| {
-                e.focus(window, cx);
-                e.open_search(false, cx);
-            });
+        // Start from the selection, if it's a short single-line one.
+        let selected = if self.editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            self.editor.read(cx).selected_text().to_string()
         } else {
-            let selected = self.preview.read(cx).selected_text();
-            self.open_preview_find((!selected.trim().is_empty()).then_some(selected), window, cx);
-        }
+            self.preview.read(cx).selected_text()
+        };
+        let selected = selected.trim();
+        let query =
+            (!selected.is_empty() && !selected.contains('\n') && selected.len() <= 200).then(|| selected.to_string());
+        self.open_find_bar(query, window, cx);
     }
 
-    /// Find and Replace works in the editor; from the Read view it switches
-    /// to Split so the editor is on screen.
+    /// Find and Replace uses the editor's own replace bar, since replacing
+    /// works on the source. From the Read view it switches to Split so the
+    /// editor is on screen. (The editor's bar searches plain text.)
     pub(super) fn find_and_replace(&mut self, _: &FindAndReplace, window: &mut Window, cx: &mut Context<Self>) {
-        if (self.file.is_none() && !self.dirty) || !self.editor.read(cx).is_replaceable() {
+        if !self.has_document() || !self.editor.read(cx).is_replaceable() {
             return;
         }
         if !self.plain_text && self.settings.layout == Layout::Read {
             self.set_layout(Layout::Split, cx);
         }
-        self.close_preview_find(window, cx);
+        let query = self.find.query.clone();
+        let match_case = self.find.options.match_case;
+        self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
             e.focus(window, cx);
+            if !query.is_empty() {
+                e.set_search_query(query, !match_case, cx);
+            }
             e.open_search(true, cx);
         });
     }
@@ -123,164 +133,285 @@ impl MainWindow {
         self.find_step(false, window, cx);
     }
 
-    fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find_in_editor(window, cx) {
-            let query = self.find_query.clone();
-            self.editor.update(cx, |e, cx| {
-                // Resume the last search if its highlights were closed.
-                if !e.search_session().is_active() {
-                    if query.is_empty() {
-                        return;
-                    }
-                    e.set_search_query(query, true, cx);
-                }
-                let range = if forward { e.next_search_match(cx) } else { e.previous_search_match(cx) };
-                if let Some(range) = range {
-                    e.set_selected_range(range, cx);
-                }
-            });
-        } else if let Some(find) = self.preview_find.as_mut() {
-            find.current = step(find.current, find.matches.len(), forward);
-            self.show_preview_matches(true, cx);
-        } else if !self.find_query.is_empty() {
-            self.open_preview_find(None, window, cx);
+    /// Go to the next or previous match. Works with the bar closed too,
+    /// for the last search, as Find Next does in other Mac apps.
+    fn find_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_document() || self.find.query.is_empty() {
+            return;
         }
+        if self.find.hits.is_empty() {
+            self.search_again(cx);
+        }
+        self.find.current = step(self.find.current, self.find.hits.len(), forward);
+        self.paint_matches(cx);
+        self.go_to_current(cx);
+        cx.notify();
     }
 
-    /// Use Selection for Find (⌘E): the selection becomes what Find Next looks
-    /// for, without opening a find bar.
+    /// Use Selection for Find (⌘E): the selection becomes the query, for
+    /// Find Next, without opening the bar.
     pub(super) fn use_selection_for_find(
         &mut self,
         _: &UseSelectionForFind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.find_in_editor(window, cx) {
-            let selected = self.editor.read(cx).selected_text().to_string();
-            if selected.is_empty() {
-                return;
-            }
-            self.find_query = selected.clone();
-            self.editor.update(cx, |e, cx| e.set_search_query(selected, true, cx));
+        let in_editor = self.editor.read(cx).focus_handle(cx).contains_focused(window, cx);
+        let selected = if in_editor {
+            self.editor.read(cx).selected_text().to_string()
         } else {
-            let selected = self.preview.read(cx).selected_text();
-            if selected.trim().is_empty() {
-                return;
+            self.preview.read(cx).selected_text()
+        };
+        if selected.trim().is_empty() {
+            return;
+        }
+        match self.find.bar.as_ref() {
+            // The bar's change event searches again.
+            Some(bar) => {
+                let input = bar.input.clone();
+                input.update(cx, |i, cx| i.set_value(selected, window, cx));
             }
-            self.find_query = selected.clone();
-            match self.preview_find.as_ref() {
-                Some(find) => {
-                    let input = find.input.clone();
-                    input.update(cx, |i, cx| i.set_value(selected, window, cx));
-                }
-                None => self.open_preview_find(Some(selected), window, cx),
+            None => {
+                self.find.query = selected;
+                self.search_again(cx);
             }
         }
     }
 
-    /// Show the Read view's find bar, with `query` or the last search.
-    fn open_preview_find(&mut self, query: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_find_bar(&mut self, query: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(query) = query {
-            self.find_query = query;
+            self.find.query = query;
         }
-        if self.preview_find.is_none() {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Find in document").default_value(self.find_query.clone())
-            });
-            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    this.find_query = input.read(cx).value().to_string();
-                    this.refresh_preview_find(true, cx);
-                }
-                InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, window, cx),
-                _ => {}
-            });
-            self.preview_find = Some(PreviewFind { input, matches: Vec::new(), current: None, _subscription: sub });
-        } else if let Some(find) = self.preview_find.as_ref() {
-            let (input, query) = (find.input.clone(), self.find_query.clone());
-            input.update(cx, |i, cx| i.set_value(query, window, cx));
+        let input = match self.find.bar.as_ref() {
+            Some(bar) => {
+                let (input, query) = (bar.input.clone(), self.find.query.clone());
+                input.update(cx, |i, cx| i.set_value(query, window, cx));
+                input
+            }
+            None => {
+                let query = self.find.query.clone();
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Find in document").default_value(query));
+                let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.find.query = input.read(cx).value().to_string();
+                        this.refresh_find(true, cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, window, cx),
+                    _ => {}
+                });
+                self.find.bar = Some(Bar { input: input.clone(), _subscription: sub });
+                input
+            }
+        };
+        input.update(cx, |i, cx| {
+            i.focus(window, cx);
+            let len = i.value().len();
+            i.set_selected_range(0..len, cx);
+        });
+        self.refresh_find(true, cx);
+    }
+
+    /// Search again and show the matches; `reveal` goes to the current one.
+    pub(super) fn refresh_find(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        self.search_again(cx);
+        self.paint_matches(cx);
+        if reveal {
+            self.go_to_current(cx);
         }
-        if let Some(find) = self.preview_find.as_ref() {
-            let input = find.input.clone();
-            input.update(cx, |i, cx| {
-                i.focus(window, cx);
-                let len = i.value().len();
-                i.set_selected_range(0..len, cx);
-            });
-        }
-        self.refresh_preview_find(true, cx);
         cx.notify();
     }
 
-    /// Search the preview again (after the query or the document changed).
-    /// `reveal` scrolls to the current match.
-    pub(super) fn refresh_preview_find(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let Some(find) = self.preview_find.as_mut() else { return };
-        let text = self.preview.read(cx).rendered_text();
-        let from = find.current.and_then(|i| find.matches.get(i)).map_or(0, |m| m.start);
-        find.matches = find_all(text.as_str(), &self.find_query);
-        find.current = nearest(&find.matches, from);
-        self.show_preview_matches(reveal, cx);
+    /// Recompute the matches in what's on screen, keeping the current match
+    /// where it was.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        let key = self.find.current.and_then(|i| self.find.hits.get(i)).map(order).unwrap_or((0, 0));
+        self.find.error = None;
+        self.find.hits.clear();
+        let matcher = match Matcher::new(&self.find.query, self.find.options) {
+            None => {
+                self.find.current = None;
+                return;
+            }
+            Some(Err(e)) => {
+                self.find.error = Some(e);
+                self.find.current = None;
+                return;
+            }
+            Some(Ok(m)) => m,
+        };
+        let (in_editor, in_preview) = self.find_panes();
+        let source = self.editor.read(cx).value().to_string();
+        let source_hits = if in_editor { matcher.find_all(&source) } else { Vec::new() };
+        self.find.hits = if in_preview {
+            let rendered = self.preview.read(cx).rendered_text();
+            // The preview may still be laying out the latest text; its
+            // positions only match the source once it has caught up.
+            let in_step = rendered.source() == source;
+            let rendered_hits = matcher.find_all(rendered.as_str());
+            if in_editor && in_step {
+                let text = rendered.source();
+                let line_of = |pos: usize| {
+                    let start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
+                    let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
+                    start..end
+                };
+                search::merge(
+                    &source_hits,
+                    &rendered_hits,
+                    |r| rendered.range_for_source(r),
+                    |pos| rendered.range_for_source(line_of(pos)).map(|r| r.start),
+                    |r| {
+                        search::source_for_rendered(text, r, |s| {
+                            if s == 0 { 0 } else { rendered.range_for_source(0..s).map_or(0, |d| d.end) }
+                        })
+                    },
+                )
+            } else if in_editor {
+                // Split view while the preview catches up: the source alone
+                // for now; a refresh follows.
+                search::merge(&source_hits, &[], |_| None, |_| None, |_| 0)
+            } else {
+                search::merge(&[], &rendered_hits, |_| None, |_| None, |_| 0)
+            }
+        } else {
+            search::merge(&source_hits, &[], |_| None, |_| None, |_| 0)
+        };
+        self.find.current = nearest(&self.find.hits, key);
     }
 
-    /// Highlight every match, the current one more strongly, and scroll to it.
-    fn show_preview_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let Some(find) = self.preview_find.as_ref() else { return };
+    /// Highlight the matches in both panes, the current one more strongly.
+    /// Only while the bar is shown; Find Next with the bar closed just
+    /// selects the match.
+    fn paint_matches(&mut self, cx: &mut Context<Self>) {
+        let showing = self.find.bar.is_some();
         let selection = cx.theme().selection;
-        let highlights: Vec<RangeHighlight> = find
-            .matches
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let color = if Some(i) == find.current { selection } else { selection.opacity(0.4) };
-                RangeHighlight::new(m.clone(), color)
-            })
-            .collect();
-        let current = find.current.and_then(|i| find.matches.get(i)).cloned();
+        let faint = selection.opacity(0.4);
+        let color = |i: usize| if Some(i) == self.find.current { selection } else { faint };
+
+        let decorations: Vec<RangeDecoration> = if showing {
+            self.find
+                .hits
+                .iter()
+                .enumerate()
+                .filter_map(|(i, h)| {
+                    h.source
+                        .clone()
+                        .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(color(i)))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        match &self.find.decorations {
+            Some(collection) => collection.set(decorations, cx),
+            None if !decorations.is_empty() => {
+                let collection = self.editor.update(cx, |e, cx| e.create_range_decorations_collection(decorations, cx));
+                self.find.decorations = Some(collection);
+            }
+            None => {}
+        }
+
+        let highlights: Vec<RangeHighlight> = if showing {
+            self.find
+                .hits
+                .iter()
+                .enumerate()
+                .filter_map(|(i, h)| h.rendered.clone().map(|r| RangeHighlight::new(r, color(i))))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.preview.update(cx, |p, cx| {
-            // A parse still landing makes ranges briefly stale; the next
-            // refresh catches up.
-            let _ = p.set_range_highlights(highlights, cx);
-            if reveal && let Some(range) = current {
-                let _ = p.reveal_range(range, cx);
+            // Ranges go briefly stale while a parse lands; a refresh follows.
+            if p.set_range_highlights(highlights, cx).is_err() {
+                p.clear_range_highlights(cx);
             }
         });
-        cx.notify();
     }
 
-    /// Hide the Read view's find bar and its highlights.
-    pub(super) fn close_preview_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview_find.take().is_some() {
-            self.preview.update(cx, |p, cx| p.clear_range_highlights(cx));
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
+    /// Bring the current match into view in both panes. In the editor it's
+    /// selected, as Find does in other Mac apps.
+    fn go_to_current(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.find.current.and_then(|i| self.find.hits.get(i)).cloned() else { return };
+        let (in_editor, in_preview) = self.find_panes();
+        if in_editor {
+            let range = match hit.source.clone() {
+                // Vim keeps a caret, not a selection.
+                Some(r) if !self.settings.vim_enabled => r,
+                Some(r) => r.start..r.start,
+                // Only in the rendered text: its source line.
+                None => hit.source_pos..hit.source_pos,
+            };
+            self.vim_head = range.start;
+            self.editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+        }
+        if in_preview && let Some(at) = hit.rendered.clone().or(hit.rendered_near.map(|p| p..p)) {
+            self.preview.update(cx, |p, cx| {
+                let _ = p.reveal_range(at, cx);
+            });
         }
     }
 
-    /// After the document changes, search the preview again once its new
-    /// text has been laid out.
-    pub(super) fn schedule_preview_find_refresh(&mut self, cx: &mut Context<Self>) {
-        if self.preview_find.is_none() {
+    /// Close the find bar (Esc or Done). The query stays for Find Next.
+    fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_find(cx);
+        let (in_editor, _) = self.find_panes();
+        if in_editor {
+            self.editor.update(cx, |e, cx| e.focus(window, cx));
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    /// Hide the bar and the highlights.
+    pub(super) fn hide_find(&mut self, cx: &mut Context<Self>) {
+        self.find.bar = None;
+        self.find.hits.clear();
+        self.find.current = None;
+        self.paint_matches(cx);
+        cx.notify();
+    }
+
+    /// After the document or the view changes, search again once the
+    /// preview has laid out the new text.
+    pub(super) fn schedule_find_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.find.bar.is_none() {
             return;
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            this.update(cx, |this, cx| this.refresh_preview_find(false, cx)).ok();
+            this.update(cx, |this, cx| this.refresh_find(false, cx)).ok();
         })
         .detach();
     }
 
-    /// The Read view's find bar, when open.
+    fn toggle_find_option(&mut self, set: fn(&mut Options), cx: &mut Context<Self>) {
+        set(&mut self.find.options);
+        self.refresh_find(true, cx);
+    }
+
+    /// The find bar, when shown.
     pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let find = self.preview_find.as_ref()?;
-        let count = match (find.current, find.matches.len()) {
-            (_, 0) if self.find_query.is_empty() => String::new(),
-            (_, 0) => "No matches".to_string(),
-            (Some(i), n) => format!("{} of {n}", i + 1),
-            (None, n) => format!("{n} matches"),
+        let bar = self.find.bar.as_ref()?;
+        let (count, bad) = match (&self.find.error, self.find.current, self.find.hits.len()) {
+            (Some(e), _, _) => (e.clone(), true),
+            (None, _, 0) if self.find.query.is_empty() => (String::new(), false),
+            (None, _, 0) => ("No matches".to_string(), true),
+            (None, Some(i), n) => (format!("{} of {n}", i + 1), false),
+            (None, None, n) => (format!("{n} matches"), false),
         };
-        let none = !self.find_query.is_empty() && find.matches.is_empty();
         let muted = cx.theme().muted_foreground;
+        let options = self.find.options;
+        let toggle = |id: &'static str, label: &'static str, tip: &'static str, on: bool, set: fn(&mut Options)| {
+            Button::new(id)
+                .label(label)
+                .xsmall()
+                .ghost()
+                .selected(on)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_find_option(set, cx)))
+        };
         Some(
             h_flex()
                 .id("find-bar")
@@ -293,21 +424,20 @@ impl MainWindow {
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
-                        this.close_preview_find(window, cx);
+                        this.close_find_bar(window, cx);
                     }
                 }))
-                .child(Icon::new(IconName::Search).size_4().text_color(muted))
-                .child(div().w(px(260.)).child(Input::new(&find.input).small()))
+                .child(Icon::new(gpui_kit::assets::IconName::Search).size_4().text_color(muted))
+                .child(div().w(px(260.)).child(Input::new(&bar.input).small()))
+                .child(toggle("find-case", "Aa", "Match Case", options.match_case, |o| o.match_case = !o.match_case))
+                .child(toggle("find-word", "ab", "Whole Word", options.whole_word, |o| o.whole_word = !o.whole_word))
+                .child(toggle("find-regex", ".*", "Regular Expression", options.regex, |o| o.regex = !o.regex))
                 .child(
-                    div()
-                        .min_w(px(80.))
-                        .text_sm()
-                        .text_color(if none { cx.theme().danger } else { muted })
-                        .child(count),
+                    div().min_w(px(90.)).text_sm().text_color(if bad { cx.theme().danger } else { muted }).child(count),
                 )
                 .child(
                     Button::new("find-prev")
-                        .icon(IconName::ChevronUp)
+                        .icon(gpui_kit::assets::IconName::ChevronUp)
                         .small()
                         .ghost()
                         .tooltip("Find Previous (⇧⌘G)")
@@ -315,7 +445,7 @@ impl MainWindow {
                 )
                 .child(
                     Button::new("find-next")
-                        .icon(IconName::ChevronDown)
+                        .icon(gpui_kit::assets::IconName::ChevronDown)
                         .small()
                         .ghost()
                         .tooltip("Find Next (⌘G)")
@@ -327,7 +457,7 @@ impl MainWindow {
                         .label("Done")
                         .small()
                         .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| this.close_preview_find(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find_bar(window, cx))),
                 )
                 .into_any_element(),
         )
@@ -337,15 +467,8 @@ impl MainWindow {
 #[cfg(test)]
 mod tests {
     // Explicit imports: a glob would bring in gpui_kit's `test` macro.
-    use super::{find_all, nearest, step};
-
-    #[test]
-    fn finds_plain_text_ignoring_case() {
-        assert_eq!(find_all("Cat cat CAT", "cat"), vec![0..3, 4..7, 8..11]);
-        assert_eq!(find_all("a.b axb", "a.b"), vec![0..3], "the query isn't a pattern");
-        assert_eq!(find_all("anything", ""), Vec::<std::ops::Range<usize>>::new());
-        assert_eq!(find_all("naïve NAÏVE", "naïve"), vec![0..6, 7..13]);
-    }
+    use super::{nearest, step};
+    use crate::search::Hit;
 
     #[test]
     fn steps_wrap_around() {
@@ -357,10 +480,11 @@ mod tests {
     }
 
     #[test]
-    fn fresh_search_starts_near_the_last_match() {
-        let m = vec![0..2, 10..12, 20..22];
-        assert_eq!(nearest(&m, 9), Some(1));
-        assert_eq!(nearest(&m, 25), Some(0), "wraps to the first");
-        assert_eq!(nearest(&[], 0), None);
+    fn searching_again_keeps_the_place() {
+        let hit = |pos| Hit { source: Some(pos..pos + 1), rendered: None, source_pos: pos, rendered_near: None };
+        let hits = vec![hit(0), hit(10), hit(20)];
+        assert_eq!(nearest(&hits, (9, 0)), Some(1));
+        assert_eq!(nearest(&hits, (25, 0)), Some(0), "wraps to the first");
+        assert_eq!(nearest(&[], (0, 0)), None);
     }
 }

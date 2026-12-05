@@ -119,10 +119,8 @@ pub struct MainWindow {
     pending_anchor: Option<String>,
     /// The open file isn't Markdown: shown in the editor only.
     plain_text: bool,
-    /// The Read view's find bar, when open.
-    preview_find: Option<find::PreviewFind>,
-    /// The last thing searched for, so Find Next works after the bar closes.
-    find_query: String,
+    /// Find: the bar, the query and its matches in this document.
+    find: find::FindState,
     /// A sidebar row being renamed in place.
     rename: Option<sidebar::Rename>,
     /// This window's own handle, for menus built outside a render.
@@ -185,8 +183,7 @@ impl MainWindow {
             preview_scroll: ScrollHandle::new(),
             pending_anchor: None,
             plain_text: false,
-            preview_find: None,
-            find_query: String::new(),
+            find: find::FindState::default(),
             rename: None,
             weak_self: cx.entity().downgrade(),
             installed_fonts: fonts::installed_families(cx),
@@ -511,9 +508,7 @@ impl MainWindow {
         self.settings.last_file = None;
         self.save_settings();
         self.plain_text = false;
-        if self.preview_find.take().is_some() {
-            self.preview.update(cx, |p, cx| p.clear_range_highlights(cx));
-        }
+        self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
             e.set_value("", window, cx);
             e.set_highlighter("markdown", cx);
@@ -580,7 +575,7 @@ impl MainWindow {
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value();
         self.preview.update(cx, |p, cx| p.set_text(&text, cx));
-        self.schedule_preview_find_refresh(cx);
+        self.schedule_find_refresh(cx);
     }
 
     /// The folder links and images in the current document are relative to.
@@ -870,11 +865,9 @@ impl MainWindow {
     }
 
     fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        // The preview's find bar goes with the preview.
-        if layout == Layout::Edit && self.preview_find.take().is_some() {
-            self.preview.update(cx, |p, cx| p.clear_range_highlights(cx));
-        }
         self.settings.layout = layout;
+        // Search what's now on screen: the source, the rendered text or both.
+        self.schedule_find_refresh(cx);
         self.save_settings();
         self.refresh_menus(cx);
         cx.notify();
@@ -1262,7 +1255,7 @@ impl Render for MainWindow {
                     .into_any_element(),
             }
         };
-        // The Read view's find bar sits above the document.
+        // The find bar sits above the document, in every view.
         let body: AnyElement = match self.render_find_bar(cx) {
             Some(bar) => v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body)).into_any_element(),
             None => body,

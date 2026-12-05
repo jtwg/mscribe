@@ -55,6 +55,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-f", Find, None),
+        // Inside the editor too, instead of GPUI Kit's own search bar.
+        KeyBinding::new("cmd-f", Find, Some("Input")),
         KeyBinding::new("alt-cmd-f", FindAndReplace, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
