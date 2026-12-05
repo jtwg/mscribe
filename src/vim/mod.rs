@@ -73,6 +73,19 @@ pub enum Command {
     SaveQuit,
     /// Ctrl-G: show the file's name, state and position.
     FileInfo,
+    /// Ctrl-W h / l / w: move to another side of a split window.
+    FocusSide(Side),
+    /// Ctrl-W v: split the window.
+    SplitRight,
+}
+
+/// Where Ctrl-W moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    /// The other side (w, W, p: with two sides they're the same).
+    Other,
 }
 
 /// Ctrl-G's message, as Vim shows it (with no ruler):
@@ -162,10 +175,21 @@ enum Pending {
     None,
     Operator(Operator),
     G(Option<Operator>),
-    Find { forward: bool, till: bool, op: Option<Operator> },
+    Find {
+        forward: bool,
+        till: bool,
+        op: Option<Operator>,
+    },
     Replace,
-    TextObject { op: Operator, inner: bool },
-    VisualTextObject { inner: bool },
+    TextObject {
+        op: Operator,
+        inner: bool,
+    },
+    VisualTextObject {
+        inner: bool,
+    },
+    /// Ctrl-W, waiting for which window command.
+    Window,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -324,6 +348,7 @@ impl Vim {
         };
         match self.pending {
             Pending::None => {}
+            Pending::Window => s.push_str("^W"),
             Pending::Operator(o) => s.push(op(o)),
             Pending::G(o) => {
                 if let Some(o) = o {
@@ -1081,6 +1106,17 @@ impl Vim {
 
         // Keys that complete a pending command.
         match self.pending {
+            Pending::Window => {
+                self.reset_pending();
+                let command = match key {
+                    Key::Char('h') | Key::Ctrl('h') | Key::Left => Command::FocusSide(Side::Left),
+                    Key::Char('l') | Key::Ctrl('l') | Key::Right => Command::FocusSide(Side::Right),
+                    Key::Char('w' | 'W' | 'p') | Key::Ctrl('w' | 'p') => Command::FocusSide(Side::Other),
+                    Key::Char('v') | Key::Ctrl('v') => Command::SplitRight,
+                    _ => return Outcome::handled(),
+                };
+                return Outcome { command: Some(command), ..Outcome::handled() };
+            }
             Pending::Replace => {
                 self.pending = Pending::None;
                 let n = self.take_count();
@@ -1198,6 +1234,10 @@ impl Vim {
 
         let Key::Char(ch) = key else {
             return match key {
+                Key::Ctrl('w') => {
+                    self.pending = Pending::Window;
+                    Outcome::handled()
+                }
                 Key::Ctrl('g') => {
                     self.reset_pending();
                     Outcome { command: Some(Command::FileInfo), ..Outcome::handled() }

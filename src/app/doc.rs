@@ -45,6 +45,10 @@ pub(super) enum DocEvent {
     /// Its view (Edit, Split, Read) or reading width changed: the window
     /// remembers it for new documents.
     ViewChanged,
+    /// Vim's Ctrl-W: move to another side of the split window.
+    FocusSide(crate::vim::Side),
+    /// Vim's Ctrl-W v: split the window.
+    SplitRight,
 }
 
 pub(super) struct DocView {

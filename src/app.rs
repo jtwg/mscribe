@@ -728,6 +728,8 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::find_in_files))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::focus_left_side))
+            .on_action(cx.listener(Self::focus_right_side))
             // Document actions, when the focus is outside a document.
             .on_action(cx.listener(to_doc!(Save, save)))
             .on_action(cx.listener(to_doc!(find::Find, find)))

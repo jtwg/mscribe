@@ -243,3 +243,24 @@ fn closed_documents_leave_nothing_behind(cx: &mut TestAppContext) {
     });
     view.read_with(cx, |this, _| assert_eq!(this.doc_subscriptions.len(), this.all_docs().count()));
 }
+
+/// ⌥⌘← ⌥⌘→ and Vim's Ctrl-W move between the sides.
+#[gpui_kit::test]
+fn moving_between_sides(cx: &mut TestAppContext) {
+    use super::tabs::{FocusLeftSide, FocusRightSide};
+    let (view, cx) = window(cx);
+    let left = front(&view, cx);
+    view.update_in(cx, |this, window, cx| this.split_right(&SplitRight, window, cx));
+    let right = front(&view, cx);
+    assert_ne!(left, right);
+    view.update_in(cx, |this, window, cx| this.focus_left_side(&FocusLeftSide, window, cx));
+    assert_eq!(front(&view, cx), left);
+    view.update_in(cx, |this, window, cx| this.focus_left_side(&FocusLeftSide, window, cx));
+    assert_eq!(front(&view, cx), left, "already leftmost");
+    view.update_in(cx, |this, window, cx| this.focus_right_side(&FocusRightSide, window, cx));
+    assert_eq!(front(&view, cx), right);
+    // Vim's Ctrl-W w, from the document.
+    right.update_in(cx, |d, window, cx| d.run_vim_command(Command::FocusSide(crate::vim::Side::Other), window, cx));
+    cx.run_until_parked();
+    assert_eq!(front(&view, cx), left);
+}

@@ -419,6 +419,23 @@ fn paging() {
 }
 
 #[test]
+fn ctrl_w_moves_between_sides() {
+    let mut sim = Sim::new("|text");
+    sim.keys("<c-w>l<c-w>h<c-w>w<c-w>v<c-w>x");
+    assert_eq!(
+        sim.commands,
+        [
+            Command::FocusSide(Side::Right),
+            Command::FocusSide(Side::Left),
+            Command::FocusSide(Side::Other),
+            Command::SplitRight,
+        ],
+        "an unknown second key does nothing"
+    );
+    assert_eq!(sim.text, "text", "nothing typed or changed");
+}
+
+#[test]
 fn ctrl_g_shows_file_info() {
     let mut sim = Sim::new("a\nb\n|c\nd");
     sim.keys("<c-g>");

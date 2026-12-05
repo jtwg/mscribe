@@ -7,7 +7,9 @@ use gpui_kit::*;
 use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::review::CompareWithSaved;
-use super::tabs::{CloseTab, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab, SplitRight};
+use super::tabs::{
+    CloseTab, FocusLeftSide, FocusRightSide, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab, SplitRight,
+};
 use super::windows::NewWindow;
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
@@ -54,6 +56,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-\\", SplitRight, None),
+        // Between the sides of a split window.
+        KeyBinding::new("alt-cmd-left", FocusLeftSide, None),
+        KeyBinding::new("alt-cmd-right", FocusRightSide, None),
         KeyBinding::new("cmd-shift-]", ShowNextTab, None),
         KeyBinding::new("cmd-shift-[", ShowPreviousTab, None),
         KeyBinding::new("ctrl-tab", ShowNextTab, None),
@@ -185,6 +190,9 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("Show Previous Tab", ShowPreviousTab),
             MenuItem::action("Show Next Tab", ShowNextTab),
             MenuItem::action("Move Tab to New Window", MoveTabToNewWindow),
+            MenuItem::separator(),
+            MenuItem::action("Focus Left Side", FocusLeftSide),
+            MenuItem::action("Focus Right Side", FocusRightSide),
             MenuItem::separator(),
             MenuItem::action("Bring All to Front", BringAllToFront),
         ]),

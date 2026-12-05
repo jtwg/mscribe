@@ -20,7 +20,10 @@ use super::MainWindow;
 use super::doc::{DocEvent, DocView};
 use crate::settings::{Layout, ReadingWidth};
 
-actions!(mscribe, [NewTab, CloseTab, ShowNextTab, ShowPreviousTab, MoveTabToNewWindow, SplitRight]);
+actions!(
+    mscribe,
+    [NewTab, CloseTab, ShowNextTab, ShowPreviousTab, MoveTabToNewWindow, SplitRight, FocusLeftSide, FocusRightSide]
+);
 
 /// At most this many groups side by side.
 const MAX_GROUPS: usize = 2;
@@ -136,6 +139,8 @@ impl MainWindow {
                 self.open_path_at(path.clone(), anchor.clone(), window, cx);
             }
             DocEvent::Close => self.remove_doc(doc.entity_id(), window, cx),
+            DocEvent::FocusSide(side) => self.focus_side(*side, window, cx),
+            DocEvent::SplitRight => self.split_right(&SplitRight, window, cx),
             DocEvent::ViewChanged => {
                 // New documents open the way this one was last shown.
                 let (layout, width) = (doc.read(cx).settings.layout, doc.read(cx).settings.width);
@@ -195,6 +200,26 @@ impl MainWindow {
         self.update_title(window, cx);
         self.refresh_menus(cx);
         cx.notify();
+    }
+
+    /// Move to another side of a split window (⌥⌘← ⌥⌘→, Vim's Ctrl-W).
+    pub(super) fn focus_side(&mut self, side: crate::vim::Side, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::vim::Side;
+        let (g, n) = (self.focused_group, self.groups.len());
+        let to = match side {
+            Side::Left => g.saturating_sub(1),
+            Side::Right => (g + 1).min(n - 1),
+            Side::Other => (g + 1) % n,
+        };
+        self.focus_group(to, window, cx);
+    }
+
+    pub(super) fn focus_left_side(&mut self, _: &FocusLeftSide, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_side(crate::vim::Side::Left, window, cx);
+    }
+
+    pub(super) fn focus_right_side(&mut self, _: &FocusRightSide, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_side(crate::vim::Side::Right, window, cx);
     }
 
     /// Focus a group (clicked into), without changing its tab.

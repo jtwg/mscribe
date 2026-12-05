@@ -198,6 +198,8 @@ impl DocView {
                 self.dirty = false;
                 cx.emit(DocEvent::Close);
             }
+            Command::FocusSide(side) => cx.emit(DocEvent::FocusSide(side)),
+            Command::SplitRight => cx.emit(DocEvent::SplitRight),
             Command::FileInfo => {
                 let name = self.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
                 let (line, col, lines) = self.cursor_line_col(cx);
