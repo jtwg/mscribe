@@ -4,6 +4,7 @@
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
+use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
@@ -57,6 +58,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-f", Find, None),
         // Inside the editor too, instead of GPUI Kit's own search bar.
         KeyBinding::new("cmd-f", Find, Some("Input")),
+        KeyBinding::new("cmd-shift-f", FindInFiles, None),
+        // Instead of GPUI Kit's replace bar (Find and Replace is ⌥⌘F).
+        KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
         KeyBinding::new("alt-cmd-f", FindAndReplace, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
@@ -115,6 +119,8 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
                 MenuItem::action("Find and Replace…", FindAndReplace),
                 MenuItem::action("Find Next", FindNext),
                 MenuItem::action("Find Previous", FindPrevious),
+                MenuItem::separator(),
+                MenuItem::action("Find in Files…", FindInFiles),
                 MenuItem::separator(),
                 MenuItem::action("Use Selection for Find", UseSelectionForFind),
             ])),

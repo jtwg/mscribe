@@ -9,6 +9,7 @@ mod assets;
 mod disk;
 #[cfg(test)]
 mod editor_layout_tests;
+mod files_search;
 mod fonts;
 mod fsutil;
 mod library;

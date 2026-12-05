@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::assets::IconName;
 
 use crate::app::Status;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -470,12 +470,15 @@ impl MainWindow {
     // ---- Drawing ---------------------------------------------------------------
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Built first: it needs `cx` mutably, the rest borrows the theme.
+        let search_panel = self.files_search.active.then(|| self.render_files_search(cx));
         let theme = cx.theme();
         let (fg, muted, active_bg, hover_bg) =
             (theme.sidebar_foreground, theme.muted_foreground, theme.sidebar_accent, theme.secondary_hover);
         let current = self.file.clone();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let renaming = self.rename.as_ref().map(|r| (r.path.clone(), r.input.clone()));
+        let searching = self.files_search.active;
 
         let rows = self.rows().into_iter().enumerate().map(|(ix, row)| {
             let indent = px(8. + row.depth as f32 * 14.);
@@ -577,20 +580,53 @@ impl MainWindow {
             .border_color(theme.sidebar_border)
             .child(
                 h_flex()
-                    .px_4()
+                    .px_3()
                     .pt_3()
-                    .justify_between()
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("FOLDERS"))
+                    .pb_1()
+                    .gap_1()
+                    // Files or Search (Find in Files).
                     .child(
-                        Button::new("add-folder-icon")
-                            .icon(IconName::Plus)
+                        Button::new("sidebar-files")
+                            .icon(IconName::Files)
                             .xsmall()
                             .ghost()
-                            .tooltip("Add Folder… (⇧⌘O)")
-                            .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
-                    ),
+                            .selected(!searching)
+                            .tooltip("Folders")
+                            .on_click(cx.listener(|this, _, _, cx| this.show_folder_tree(cx))),
+                    )
+                    .child(
+                        Button::new("sidebar-search")
+                            .icon(IconName::Search)
+                            .xsmall()
+                            .ghost()
+                            .selected(searching)
+                            .tooltip("Find in Files (⇧⌘F)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.find_in_files(&super::files_panel::FindInFiles, window, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .pl_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child(if searching { "SEARCH" } else { "FOLDERS" }),
+                    )
+                    .when(!searching, |d| {
+                        d.child(
+                            Button::new("add-folder-icon")
+                                .icon(IconName::Plus)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Add Folder… (⇧⌘O)")
+                                .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
+                        )
+                    }),
             )
-            .child(
+            .children(search_panel)
+            .when(!searching, |d| d.child(
                 div()
                     .id("tree")
                     .flex_1()
@@ -606,8 +642,8 @@ impl MainWindow {
                             ),
                         )
                     }),
-            )
-            .child(
+            ))
+            .when(!searching, |d| d.child(
                 div().p_3().border_t_1().border_color(theme.sidebar_border).child(
                     Button::new("add-folder")
                         .label("Add Folder…")
@@ -616,7 +652,7 @@ impl MainWindow {
                         .w_full()
                         .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
                 ),
-            )
+            ))
     }
 }
 

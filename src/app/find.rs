@@ -38,6 +38,9 @@ pub(super) struct FindState {
     error: Option<String>,
     /// The editor's match highlights.
     decorations: Option<RangeDecorationCollection>,
+    /// A match to go to once it's been found (from Find in Files), as a
+    /// range of the source.
+    pending_target: Option<std::ops::Range<usize>>,
 }
 
 struct Bar {
@@ -215,29 +218,29 @@ impl MainWindow {
 
     /// Search again and show the matches; `reveal` goes to the current one.
     pub(super) fn refresh_find(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        self.search_again(cx);
+        let jumped = self.search_again(cx);
         self.paint_matches(cx);
-        if reveal {
+        if reveal || jumped {
             self.go_to_current(cx);
         }
         cx.notify();
     }
 
     /// Recompute the matches in what's on screen, keeping the current match
-    /// where it was.
-    fn search_again(&mut self, cx: &mut Context<Self>) {
+    /// where it was. Returns whether it settled on a pending target.
+    fn search_again(&mut self, cx: &mut Context<Self>) -> bool {
         let key = self.find.current.and_then(|i| self.find.hits.get(i)).map(order).unwrap_or((0, 0));
         self.find.error = None;
         self.find.hits.clear();
         let matcher = match Matcher::new(&self.find.query, self.find.options) {
             None => {
                 self.find.current = None;
-                return;
+                return false;
             }
             Some(Err(e)) => {
                 self.find.error = Some(e);
                 self.find.current = None;
-                return;
+                return false;
             }
             Some(Ok(m)) => m,
         };
@@ -279,6 +282,46 @@ impl MainWindow {
             search::merge(&source_hits, &[], |_| None, |_| None, |_| 0)
         };
         self.find.current = nearest(&self.find.hits, key);
+        self.take_pending_target(&source, cx)
+    }
+
+    /// Make a pending target (from Find in Files) the current match, once
+    /// the matches on screen can be lined up with it. In Read view that
+    /// waits for the preview to lay out the file.
+    fn take_pending_target(&mut self, source: &str, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.find.pending_target.clone() else { return false };
+        let (in_editor, _) = self.find_panes();
+        let position = if in_editor {
+            self.find.hits.iter().position(|h| h.source_pos >= target.start)
+        } else {
+            let rendered = self.preview.read(cx).rendered_text();
+            if rendered.source() != source {
+                return false;
+            }
+            rendered
+                .range_for_source(target)
+                .and_then(|r| self.find.hits.iter().position(|h| h.rendered_near.is_some_and(|n| n >= r.start)))
+        };
+        self.find.pending_target = None;
+        if !self.find.hits.is_empty() {
+            self.find.current = Some(position.unwrap_or(0));
+        }
+        true
+    }
+
+    /// Open the find bar on `query` and go to the match at `target` (a source
+    /// range): how Find in Files opens a result.
+    pub(super) fn find_at(
+        &mut self,
+        query: String,
+        options: Options,
+        target: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find.options = options;
+        self.find.pending_target = Some(target);
+        self.open_find_bar(Some(query), window, cx);
     }
 
     /// Highlight the matches in both panes, the current one more strongly.

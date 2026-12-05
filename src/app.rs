@@ -1,5 +1,6 @@
 //! The main mscribe window: folder sidebar, editor, live preview.
 
+mod files_panel;
 mod find;
 mod menus;
 mod scroll_sync;
@@ -125,6 +126,8 @@ pub struct MainWindow {
     find: find::FindState,
     /// Split view's scroll sync.
     scroll_sync: scroll_sync::ScrollSync,
+    /// Find in Files, the sidebar's Search mode.
+    files_search: files_panel::FilesSearch,
     /// A sidebar row being renamed in place.
     rename: Option<sidebar::Rename>,
     /// This window's own handle, for menus built outside a render.
@@ -192,6 +195,7 @@ impl MainWindow {
             plain_text: false,
             find: find::FindState::default(),
             scroll_sync: scroll_sync::ScrollSync::default(),
+            files_search: files_panel::FilesSearch::default(),
             rename: None,
             weak_self: cx.entity().downgrade(),
             installed_fonts: fonts::installed_families(cx),
@@ -1301,6 +1305,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::import_theme))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_in_files))
             .on_action(cx.listener(Self::find_and_replace))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
