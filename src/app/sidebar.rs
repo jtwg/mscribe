@@ -554,7 +554,7 @@ impl MainWindow {
                 .when(row.is_root, |d| {
                     d.child(
                         Button::new(("remove", ix))
-                            .label("×")
+                            .icon(IconName::X)
                             .xsmall()
                             .ghost()
                             .tooltip("Remove from sidebar (files are not touched)")
@@ -583,7 +583,7 @@ impl MainWindow {
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("FOLDERS"))
                     .child(
                         Button::new("add-folder-icon")
-                            .label("+")
+                            .icon(IconName::Plus)
                             .xsmall()
                             .ghost()
                             .tooltip("Add Folder… (⇧⌘O)")

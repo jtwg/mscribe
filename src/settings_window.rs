@@ -239,7 +239,7 @@ impl SettingsWindow {
             let up = std::rc::Rc::new(up);
             h_flex()
                 .gap_1()
-                .child(Button::new((id, 0usize)).label("−").small().outline().on_click(cx.listener({
+                .child(Button::new((id, 0usize)).icon(IconName::Minus).small().outline().on_click(cx.listener({
                     let down = down.clone();
                     move |this, _, _, cx| {
                         let down = down.clone();
@@ -247,7 +247,7 @@ impl SettingsWindow {
                     }
                 })))
                 .child(div().min_w(px(64.)).text_center().text_sm().child(value))
-                .child(Button::new((id, 1usize)).label("+").small().outline().on_click(cx.listener({
+                .child(Button::new((id, 1usize)).icon(IconName::Plus).small().outline().on_click(cx.listener({
                     let up = up.clone();
                     move |this, _, _, cx| {
                         let up = up.clone();

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod assets;
 mod disk;
 #[cfg(test)]
 mod editor_layout_tests;
@@ -110,7 +111,7 @@ fn main() {
     };
     // GPUI Kit's icons (folders, checkmarks, dropdown arrows) are embedded
     // assets; without this source they draw as nothing.
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(assets::AppAssets);
     // Files opened from Finder arrive here, outside the app context, so
     // hand them to the app through a channel.
     let (finder_tx, mut finder_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();

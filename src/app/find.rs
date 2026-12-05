@@ -9,6 +9,7 @@
 //! Every match is highlighted faintly and the current one in the selection
 //! colour, like the editor's own search.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
@@ -403,9 +404,9 @@ impl MainWindow {
         };
         let muted = cx.theme().muted_foreground;
         let options = self.find.options;
-        let toggle = |id: &'static str, label: &'static str, tip: &'static str, on: bool, set: fn(&mut Options)| {
+        let toggle = |id: &'static str, icon: IconName, tip: &'static str, on: bool, set: fn(&mut Options)| {
             Button::new(id)
-                .label(label)
+                .icon(icon)
                 .xsmall()
                 .ghost()
                 .selected(on)
@@ -427,17 +428,23 @@ impl MainWindow {
                         this.close_find_bar(window, cx);
                     }
                 }))
-                .child(Icon::new(gpui_kit::assets::IconName::Search).size_4().text_color(muted))
+                .child(Icon::new(IconName::Search).size_4().text_color(muted))
                 .child(div().w(px(260.)).child(Input::new(&bar.input).small()))
-                .child(toggle("find-case", "Aa", "Match Case", options.match_case, |o| o.match_case = !o.match_case))
-                .child(toggle("find-word", "ab", "Whole Word", options.whole_word, |o| o.whole_word = !o.whole_word))
-                .child(toggle("find-regex", ".*", "Regular Expression", options.regex, |o| o.regex = !o.regex))
+                .child(toggle("find-case", IconName::CaseSensitive, "Match Case", options.match_case, |o| {
+                    o.match_case = !o.match_case
+                }))
+                .child(toggle("find-word", IconName::WholeWord, "Whole Word", options.whole_word, |o| {
+                    o.whole_word = !o.whole_word
+                }))
+                .child(toggle("find-regex", IconName::Regex, "Regular Expression", options.regex, |o| {
+                    o.regex = !o.regex
+                }))
                 .child(
                     div().min_w(px(90.)).text_sm().text_color(if bad { cx.theme().danger } else { muted }).child(count),
                 )
                 .child(
                     Button::new("find-prev")
-                        .icon(gpui_kit::assets::IconName::ChevronUp)
+                        .icon(IconName::ChevronUp)
                         .small()
                         .ghost()
                         .tooltip("Find Previous (⇧⌘G)")
@@ -445,7 +452,7 @@ impl MainWindow {
                 )
                 .child(
                     Button::new("find-next")
-                        .icon(gpui_kit::assets::IconName::ChevronDown)
+                        .icon(IconName::ChevronDown)
                         .small()
                         .ghost()
                         .tooltip("Find Next (⌘G)")
