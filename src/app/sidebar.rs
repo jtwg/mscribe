@@ -276,6 +276,8 @@ impl MainWindow {
             self.save_settings(cx);
             self.refresh_watches();
         }
+        // Background tabs showing it (or something inside it) follow too.
+        self.parked_paths_moved(from, to);
         let expanded: Vec<PathBuf> = self.expanded.iter().filter(|p| p.starts_with(from)).cloned().collect();
         for p in expanded {
             self.expanded.remove(&p);

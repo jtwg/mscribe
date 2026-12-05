@@ -77,3 +77,74 @@ fn leaving_a_tab_cancels_its_save_review(cx: &mut TestAppContext) {
         assert!(this.review.is_none(), "cancelled, like Cancel");
     });
 }
+
+/// A folder of its own for each test's files.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mscribe-tab-tests-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Security review #6: the save panel doesn't block the window. If another
+/// tab is chosen while it's open, the untitled document is still the one
+/// saved, to the chosen path, and the other tab is untouched.
+#[gpui_kit::test]
+fn save_as_saves_the_document_it_was_opened_for(cx: &mut TestAppContext) {
+    let dir = temp_dir("save-as");
+    let plan = dir.join("plan.md");
+    std::fs::write(&plan, "the plan").unwrap();
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "a new draft", cx);
+    let draft = view.read_with(cx, |this, _| this.editor.entity_id());
+    // The user opens plan.md in another tab while the panel is up...
+    let plan_for_tab = plan.clone();
+    view.update_in(cx, move |this, window, cx| this.open_in_new_tab(plan_for_tab, window, cx));
+    // ...then names the untitled document.
+    let target = dir.join("draft.md");
+    let target_for_save = target.clone();
+    view.update_in(cx, move |this, window, cx| this.finish_save_as(draft, target_for_save, window, cx, |_, _, _| {}));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "a new draft");
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), "the plan", "plan.md untouched");
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.tab_file(0), Some(target.clone()), "the draft's tab has the new name");
+        assert_eq!(this.tab_file(1), Some(plan.clone()), "plan.md's tab still shows plan.md");
+    });
+    // A tab closed before the panel closes: nothing is saved.
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    type_unsaved(&view, "short-lived", cx);
+    let closed = view.read_with(cx, |this, _| this.editor.entity_id());
+    view.update_in(cx, |this, window, cx| {
+        this.dirty = false;
+        this.remove_active_tab(window, cx);
+    });
+    let never = dir.join("never.md");
+    let never_for_save = never.clone();
+    view.update_in(cx, move |this, window, cx| {
+        this.finish_save_as(closed, never_for_save, window, cx, |_, _, _| panic!("nothing to save"))
+    });
+    assert!(!never.exists(), "a closed tab's save writes nothing");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Moving a file updates every tab showing it, not just the active one.
+#[gpui_kit::test]
+fn moved_files_follow_in_background_tabs(cx: &mut TestAppContext) {
+    let dir = temp_dir("moved");
+    std::fs::create_dir_all(dir.join("old")).unwrap();
+    let note = dir.join("old/note.md");
+    std::fs::write(&note, "x").unwrap();
+    let (view, cx) = window(cx);
+    let note_for_tab = note.clone();
+    view.update_in(cx, move |this, window, cx| {
+        this.open_in_new_tab(note_for_tab, window, cx);
+        this.open_blank_tab(window, cx);
+    });
+    let (from, to) = (dir.join("old"), dir.join("new"));
+    view.update_in(cx, move |this, window, cx| this.path_moved(&from, &to, window, cx));
+    view.read_with(cx, |this, _| {
+        let tab = (0..this.tabs.len()).find(|&i| this.tab_file(i).is_some()).unwrap();
+        assert_eq!(this.tab_file(tab), Some(dir.join("new/note.md")));
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

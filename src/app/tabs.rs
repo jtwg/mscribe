@@ -180,6 +180,35 @@ impl MainWindow {
         })
     }
 
+    /// The tab whose document uses `editor` (each document has its own).
+    pub(super) fn tab_with_editor(&self, editor: EntityId) -> Option<usize> {
+        (0..self.tabs.len()).find(|&i| match &self.tabs[i] {
+            None => self.editor.entity_id() == editor,
+            Some(doc) => doc.editor.entity_id() == editor,
+        })
+    }
+
+    /// A file or folder moved: parked tabs showing it, or a file inside it,
+    /// follow it to the new path.
+    pub(super) fn parked_paths_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        for doc in self.tabs.iter_mut().flatten() {
+            if let Some(file) = &doc.file
+                && let Ok(rest) = file.strip_prefix(from)
+            {
+                doc.file = Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+            }
+        }
+    }
+
+    /// The file shown in tab `ix` (for tests).
+    #[cfg(test)]
+    pub(super) fn tab_file(&self, ix: usize) -> Option<PathBuf> {
+        match self.tabs.get(ix)? {
+            None => self.file.clone(),
+            Some(doc) => doc.file.clone(),
+        }
+    }
+
     /// Forget Vim history in the parked tabs.
     pub(super) fn forget_parked_vim_history(&mut self) {
         for doc in self.tabs.iter_mut().flatten() {

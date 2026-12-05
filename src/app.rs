@@ -789,6 +789,23 @@ impl MainWindow {
 
     /// Save, asking for a location if the document has never been saved,
     /// then run `then` if the save succeeded.
+    /// The save panel for an untitled document closed with `path`: save that
+    /// document (whose editor is `doc`) there, going back to its tab if
+    /// another was chosen meanwhile; if its tab was closed, do nothing.
+    pub(super) fn finish_save_as(
+        &mut self,
+        doc: EntityId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(ix) = self.tab_with_editor(doc) else { return };
+        self.activate_tab(ix, window, cx);
+        self.file = Some(path);
+        self.save_then(window, cx, then);
+    }
+
     fn save_then(
         &mut self,
         window: &mut Window,
@@ -802,13 +819,13 @@ impl MainWindow {
                 .map(|f| f.path.clone())
                 .unwrap_or_else(|| crate::settings::app_dir().join("../../../Documents"));
             let rx = cx.prompt_for_new_path(&dir, Some("Untitled.md"));
+            // The save panel doesn't block the window: remember which
+            // document it's for, in case another tab is chosen meanwhile
+            // (security review).
+            let doc = self.editor.entity_id();
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(Ok(Some(path))) = rx.await else { return };
-                this.update_in(cx, |this, window, cx| {
-                    this.file = Some(path);
-                    this.save_then(window, cx, then);
-                })
-                .ok();
+                this.update_in(cx, |this, window, cx| this.finish_save_as(doc, path, window, cx, then)).ok();
             })
             .detach();
             return;
