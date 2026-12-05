@@ -71,6 +71,18 @@ pub enum Command {
     Quit,
     ForceQuit,
     SaveQuit,
+    /// Ctrl-G: show the file's name, state and position.
+    FileInfo,
+}
+
+/// Ctrl-G's message, as Vim shows it: `"notes.md" [Modified] 120 lines --45%--`.
+pub fn file_info(name: Option<&str>, modified: bool, text: &str, cursor: usize) -> String {
+    let lines = t::line_count(text);
+    let line = t::line_of(text, cursor.min(text.len())) + 1;
+    let name = name.map_or_else(|| "[No Name]".to_string(), |n| format!("\"{n}\""));
+    let modified = if modified { " [Modified]" } else { "" };
+    let plural = if lines == 1 { "line" } else { "lines" };
+    format!("{name}{modified} {lines} {plural} --{}%--", line * 100 / lines.max(1))
 }
 
 #[derive(Debug, Default)]
@@ -1186,6 +1198,10 @@ impl Vim {
 
         let Key::Char(ch) = key else {
             return match key {
+                Key::Ctrl('g') => {
+                    self.reset_pending();
+                    Outcome { command: Some(Command::FileInfo), ..Outcome::handled() }
+                }
                 Key::Ctrl('r') => {
                     let n = self.take_count();
                     self.reset_pending();

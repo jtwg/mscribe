@@ -210,6 +210,12 @@ impl MainWindow {
             // window with its last tab), never other tabs' unsaved changes.
             Command::SaveQuit => self.save_then(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
             Command::Quit => self.confirm_discard(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
+            Command::FileInfo => {
+                let name = self.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+                let text = self.editor.read(cx).value().to_string();
+                let message = vim::file_info(name.as_deref(), self.dirty, &text, self.vim_head);
+                self.vim_message = Some(crate::links::display_safe(&message).into());
+            }
             Command::ForceQuit => {
                 self.dirty = false;
                 self.remove_active_tab(window, cx);

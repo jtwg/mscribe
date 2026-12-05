@@ -418,6 +418,15 @@ fn paging() {
     assert_eq!(text::line_of(&sim.text, sim.cursor), 0);
 }
 
+#[test]
+fn ctrl_g_shows_file_info() {
+    let mut sim = Sim::new("a\nb\n|c\nd");
+    sim.keys("<c-g>");
+    assert_eq!(sim.commands, [Command::FileInfo]);
+    assert_eq!(file_info(Some("notes.md"), true, "a\nb\nc\nd", 4), "\"notes.md\" [Modified] 4 lines --75%--");
+    assert_eq!(file_info(None, false, "one line", 0), "[No Name] 1 line --100%--");
+}
+
 /// Paging in Visual mode moves the cursor and extends the selection.
 #[test]
 fn paging_in_visual_mode() {
