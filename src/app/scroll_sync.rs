@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use gpui_kit::*;
 
-use super::MainWindow;
+use super::doc::DocView;
 use crate::settings::Layout;
 
 /// Which pane the user is scrolling.
@@ -102,7 +102,7 @@ fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect()
 }
 
-impl MainWindow {
+impl DocView {
     fn sync_active(&self) -> bool {
         self.settings.sync_scrolling && !self.plain_text && self.settings.layout == Layout::Split
     }
@@ -145,13 +145,6 @@ impl MainWindow {
     /// The text changed: line positions must be recomputed.
     pub(super) fn sync_text_changed(&mut self) {
         self.scroll_sync.line_starts = None;
-    }
-
-    pub(super) fn set_sync_scrolling(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.sync_scrolling = on;
-        self.save_settings(cx);
-        self.refresh_menus(cx);
-        cx.notify();
     }
 
     /// Move the follower to where the leader is.

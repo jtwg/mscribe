@@ -7,7 +7,7 @@ use gpui_kit::*;
 use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::review::CompareWithSaved;
-use super::tabs::{CloseTab, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab};
+use super::tabs::{CloseTab, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab, SplitRight};
 use super::windows::NewWindow;
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
@@ -53,6 +53,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-\\", SplitRight, None),
         KeyBinding::new("cmd-shift-]", ShowNextTab, None),
         KeyBinding::new("cmd-shift-[", ShowPreviousTab, None),
         KeyBinding::new("ctrl-tab", ShowNextTab, None),
@@ -160,6 +161,9 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             check("Read", Box::new(ShowRead), layout == Layout::Read),
             MenuItem::separator(),
             check("Sync Scrolling", Box::new(ToggleSyncScrolling), settings.sync_scrolling),
+            MenuItem::separator(),
+            // Two documents side by side, or back to one.
+            MenuItem::action("Split Right / Join", SplitRight),
             MenuItem::separator(),
             // Reading width only applies in the Read view; elsewhere the
             // items stay listed but disabled, per the HIG.

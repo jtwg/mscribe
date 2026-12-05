@@ -262,22 +262,13 @@ impl MainWindow {
         }
     }
 
-    /// Keep the open document, and expanded folders, pointing at a file or
+    /// Keep every open document, and expanded folders, pointing at a file or
     /// folder that was renamed or moved.
-    pub(super) fn path_moved(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(file) = self.file.clone()
-            && let Ok(rest) = file.strip_prefix(from)
-        {
-            let moved = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
-            let name = moved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            window.set_window_title(&format!("{name} — mscribe"));
-            self.settings.last_file = Some(moved.clone());
-            self.file = Some(moved);
-            self.save_settings(cx);
-            self.refresh_watches();
+    pub(super) fn path_moved(&mut self, from: &Path, to: &Path, _window: &mut Window, cx: &mut Context<Self>) {
+        // Each document showing it (or something inside it) follows.
+        for doc in self.all_docs().cloned().collect::<Vec<_>>() {
+            doc.update(cx, |d, cx| d.path_moved(from, to, cx));
         }
-        // Background tabs showing it (or something inside it) follow too.
-        self.parked_paths_moved(from, to);
         let expanded: Vec<PathBuf> = self.expanded.iter().filter(|p| p.starts_with(from)).cloned().collect();
         for p in expanded {
             self.expanded.remove(&p);
@@ -288,11 +279,11 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Move a file or folder to the Trash. If it is (or holds) the open
-    /// document, that closes first, asking about unsaved changes.
+    /// Move a file or folder to the Trash. Documents open from it are
+    /// cleared first, each asking about unsaved changes.
     fn trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let holds_open = self.file.as_ref().is_some_and(|f| f.starts_with(&path));
-        let go = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+        let target = path.clone();
+        let go = move |this: &mut Self, _window: &mut Window, cx: &mut Context<Self>| {
             use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
             let mut trash = trash::TrashContext::default();
             // The file manager API needs no permission prompt and works in the
@@ -300,38 +291,41 @@ impl MainWindow {
             // permission to control Finder).
             trash.set_delete_method(DeleteMethod::NsFileManager);
             match trash.delete(&path) {
-                Ok(()) => {
-                    if holds_open {
-                        this.clear_document(window, cx);
-                    }
-                    this.rescan_containing(&path, cx);
-                }
+                Ok(()) => this.rescan_containing(&path, cx),
                 Err(err) => this.report(format!("Couldn't move {} to the Trash: {err}", path.display()), cx),
             }
         };
-        if holds_open {
-            self.confirm_discard(window, cx, go);
-        } else {
-            go(self, window, cx);
-        }
+        self.clear_docs_inside(target, false, window, cx, Box::new(go));
     }
 
     // ---- File menu: the open document ---------------------------------------
 
     /// File > Duplicate: copy the open document and open the copy.
     pub(super) fn duplicate_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file.clone() else { return };
-        self.save_then(window, cx, move |this, window, cx| {
-            if let Some(copy) = this.duplicate(file, cx) {
-                this.open_path(copy, window, cx);
-            }
+        let doc = self.doc().clone();
+        let Some(file) = doc.read(cx).file.clone() else { return };
+        let main = cx.entity().downgrade();
+        let handle = window.window_handle();
+        doc.update(cx, |d, cx| {
+            d.save_then(window, cx, move |_, _, cx| {
+                // Back in the window once the save is done.
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        main.update(cx, |this, cx| {
+                            if let Some(copy) = this.duplicate(file, cx) {
+                                this.open_in_new_tab(copy, window, cx);
+                            }
+                        })
+                    });
+                });
+            })
         });
     }
 
     /// File > Rename…: in place in the sidebar when the file is listed
     /// there, otherwise through a save panel.
     pub(super) fn rename_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file.clone() else { return };
+        let Some(file) = self.doc().read(cx).file.clone() else { return };
         if self.root_of(&file).is_some() {
             // Make sure its row is visible.
             let mut dir = file.parent().map(Path::to_path_buf);
@@ -348,7 +342,7 @@ impl MainWindow {
 
     /// File > Move To…: choose a new name and folder in a save panel.
     pub(super) fn move_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file.clone() else { return };
+        let Some(file) = self.doc().read(cx).file.clone() else { return };
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
         let rx = cx.prompt_for_new_path(&dir, name.as_deref());
@@ -418,6 +412,10 @@ impl MainWindow {
                 "Open in New Tab",
                 Box::new(move |this, window, cx| this.open_in_new_tab(p1.clone(), window, cx)),
             ))
+            .item(item("Open to the Side", {
+                let p = path.clone();
+                Box::new(move |this, window, cx| this.open_to_the_side(p.clone(), window, cx))
+            }))
             .item(item("Open in New Window", Box::new(move |this, _, cx| this.open_in_new_window(p2.clone(), cx))))
             .separator()
         };
@@ -489,7 +487,7 @@ impl MainWindow {
         let theme = cx.theme();
         let (fg, muted, active_bg, hover_bg) =
             (theme.sidebar_foreground, theme.muted_foreground, theme.sidebar_accent, theme.secondary_hover);
-        let current = self.file.clone();
+        let current = self.doc().read(cx).file.clone();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let renaming = self.rename.as_ref().map(|r| (r.path.clone(), r.input.clone()));
         let searching = self.files_search.active;
@@ -551,9 +549,12 @@ impl MainWindow {
                 .when(!is_current, |d| d.hover(|s| s.bg(hover_bg)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // ⌘-click opens a file in a new tab.
+                    // ⌘-click opens a file in a new tab, ⌥-click beside the
+                    // document in front.
                     if kind == NodeKind::File && event.modifiers().platform {
                         this.open_in_new_tab(path.clone(), window, cx);
+                    } else if kind == NodeKind::File && event.modifiers().alt {
+                        this.open_to_the_side(path.clone(), window, cx);
                     } else {
                         this.click_row(path.clone(), kind.clone(), window, cx);
                     }

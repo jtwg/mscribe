@@ -438,7 +438,7 @@ impl SettingsWindow {
                     .child(Checkbox::new("vim").label("Use Vim keys in the editor").checked(vim).on_click(cx.listener(
                         move |this, checked: &bool, _, cx| {
                             let on = *checked;
-                            this.with_main(cx, move |main, _, cx| main.set_vim_enabled(on, cx));
+                            this.with_main(cx, move |main, window, cx| main.set_vim_enabled(on, window, cx));
                         },
                     )))
                     .child(
@@ -447,7 +447,9 @@ impl SettingsWindow {
                             .checked(history)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 let on = *checked;
-                                this.with_main(cx, move |main, _, cx| main.set_remember_vim_history(on, cx));
+                                this.with_main(cx, move |main, window, cx| {
+                                    main.set_remember_vim_history(on, window, cx)
+                                });
                             })),
                     ),
             ))

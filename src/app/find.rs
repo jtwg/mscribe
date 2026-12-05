@@ -19,7 +19,7 @@ use gpui_kit::component::text::RangeHighlight;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 
-use super::MainWindow;
+use super::doc::DocView;
 use crate::search::{self, Hit, Matcher, Options};
 use crate::settings::Layout;
 
@@ -74,7 +74,7 @@ fn order(hit: &Hit) -> (usize, usize) {
     (hit.source_pos, hit.rendered_near.unwrap_or(0))
 }
 
-impl MainWindow {
+impl DocView {
     /// Which panes are on screen: (editor, preview).
     fn find_panes(&self) -> (bool, bool) {
         if self.plain_text {

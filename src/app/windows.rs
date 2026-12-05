@@ -73,7 +73,7 @@ pub fn open_window(
 
 /// Quit, asking about unsaved changes window by window; Cancel stops.
 pub fn quit_all(cx: &mut App) {
-    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).any_dirty()));
+    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).any_dirty(cx)));
     let Some((handle, view)) = next else {
         cx.quit();
         return;
@@ -147,30 +147,20 @@ impl MainWindow {
                     self.rescan(ix, cx);
                 }
             }
-            self.refresh_watches();
+            self.refresh_watches(cx);
         }
 
-        // History turned off elsewhere: forget it here too, in every tab.
-        if old.remember_vim_history && !new.remember_vim_history {
-            self.forget_vim_history();
-        }
         let theme_changed = new.theme != old.theme || new.raise_contrast != old.raise_contrast;
-        let vim_changed = new.vim_enabled != old.vim_enabled;
         self.settings = new;
         // Themes may have been imported or removed in the other window.
         self.themes = ThemeStore::load();
         if theme_changed {
             self.apply_theme(window, cx);
         }
-        let (numbers, wrap) = (self.settings.show_line_numbers, self.settings.wrap_lines);
-        self.editor.update(cx, |e, cx| {
-            e.set_line_number(numbers, window, cx);
-            e.set_soft_wrap(wrap, window, cx);
-        });
         self.apply_text_settings(cx);
-        if vim_changed {
-            self.reset_vim(cx);
-        }
+        // Every document takes the shared settings (Vim, history, editor
+        // options, folders), keeping its own view.
+        self.share(window, cx);
         cx.notify();
     }
 }

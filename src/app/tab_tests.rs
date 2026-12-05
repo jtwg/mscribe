@@ -1,9 +1,13 @@
-//! Tabs and closing, in headless test windows with a real MainWindow
-//! (settings, themes and history go to a temporary folder under test).
+//! Documents, tabs and side-by-side groups, in headless test windows with a
+//! real MainWindow (settings, themes and history go to a temporary folder
+//! under test).
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
 use super::MainWindow;
+use super::doc::DocView;
+use super::tabs::SplitRight;
+use crate::settings::Layout;
 use crate::vim::Command;
 
 fn window(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext) {
@@ -14,67 +18,18 @@ fn window(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContex
     (view, cx)
 }
 
-/// Make the active tab a document with unsaved text.
+/// The document in front.
+fn front(view: &Entity<MainWindow>, cx: &mut VisualTestContext) -> Entity<DocView> {
+    view.read_with(cx, |this, _| this.doc().clone())
+}
+
+/// Give the document in front some unsaved text.
 fn type_unsaved(view: &Entity<MainWindow>, text: &str, cx: &mut VisualTestContext) {
+    let doc = front(view, cx);
     let text = text.to_string();
-    view.update_in(cx, |this, window, cx| {
-        this.editor.update(cx, |e, cx| e.set_value(text, window, cx));
-        this.update_dirty(window, cx);
-    });
-}
-
-/// Security review #1: Vim's :q in a clean tab closes that tab only; the
-/// other tab's unsaved changes stay.
-#[gpui_kit::test]
-fn vim_quit_closes_only_its_tab(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx);
-    type_unsaved(&view, "unsaved work", cx);
-    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
-    view.read_with(cx, |this, _| assert_eq!((this.tabs.len(), this.active_tab), (2, 1)));
-
-    for command in [Command::Quit, Command::ForceQuit] {
-        view.update_in(cx, |this, window, cx| {
-            if this.tabs.len() == 1 {
-                this.open_blank_tab(window, cx);
-            }
-            this.run_vim_command(command.clone(), window, cx);
-        });
-        view.read_with(cx, |this, cx| {
-            assert_eq!(this.tabs.len(), 1, "{command:?} closed just its tab");
-            assert!(this.dirty, "the other tab's changes are still there");
-            assert_eq!(this.editor.read(cx).value().as_ref(), "unsaved work");
-        });
-    }
-}
-
-/// Security review #3: turning history off forgets it in every tab.
-#[gpui_kit::test]
-fn history_off_forgets_every_tab(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx);
-    view.update_in(cx, |this, window, cx| {
-        this.vim.ex_history.push("s/secret/x/".into());
-        this.open_blank_tab(window, cx);
-        this.vim.search_history.push("password".into());
-        this.set_remember_vim_history(false, cx);
-    });
-    view.update_in(cx, |this, window, cx| {
-        assert!(this.vim.search_history.is_empty());
-        this.activate_tab(0, window, cx);
-        assert!(this.vim.ex_history.is_empty(), "the parked tab's history is gone too");
-    });
-}
-
-/// Security review #4: leaving a tab cancels a save prompt's review there.
-#[gpui_kit::test]
-fn leaving_a_tab_cancels_its_save_review(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx);
-    view.update_in(cx, |this, window, cx| {
-        this.open_blank_tab(window, cx);
-        this.review_before_save(Box::new(|_, _, _| panic!("the pending action must not run")), window, cx);
-        assert!(this.review.is_some());
-        this.activate_tab(0, window, cx);
-        this.activate_tab(1, window, cx);
-        assert!(this.review.is_none(), "cancelled, like Cancel");
+    doc.update_in(cx, |d, window, cx| {
+        d.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+        d.update_dirty(window, cx);
     });
 }
 
@@ -86,9 +41,64 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Security review #6: the save panel doesn't block the window. If another
-/// tab is chosen while it's open, the untitled document is still the one
-/// saved, to the chosen path, and the other tab is untouched.
+fn tab_counts(view: &Entity<MainWindow>, cx: &mut VisualTestContext) -> Vec<usize> {
+    view.read_with(cx, |this, _| this.groups.iter().map(|g| g.tabs.len()).collect())
+}
+
+/// Security review #1: Vim's :q in a clean tab closes that tab only; the
+/// other tab's unsaved changes stay.
+#[gpui_kit::test]
+fn vim_quit_closes_only_its_tab(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "unsaved work", cx);
+    let kept = front(&view, cx);
+    for command in [Command::Quit, Command::ForceQuit] {
+        view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+        assert_eq!(tab_counts(&view, cx), vec![2]);
+        let doc = front(&view, cx);
+        doc.update_in(cx, |d, window, cx| d.run_vim_command(command.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(tab_counts(&view, cx), vec![1], "{command:?} closed just its tab");
+        assert_eq!(front(&view, cx), kept);
+        kept.read_with(cx, |d, cx| {
+            assert!(d.dirty, "the other tab's changes are still there");
+            assert_eq!(d.editor.read(cx).value().as_ref(), "unsaved work");
+        });
+    }
+}
+
+/// Security review #3: turning history off forgets it in every document.
+#[gpui_kit::test]
+fn history_off_forgets_every_document(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let first = front(&view, cx);
+    first.update(cx, |d, _| d.vim.ex_history.push("s/secret/x/".into()));
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    let second = front(&view, cx);
+    second.update(cx, |d, _| d.vim.search_history.push("password".into()));
+    view.update_in(cx, |this, window, cx| this.set_remember_vim_history(false, window, cx));
+    first.read_with(cx, |d, _| assert!(d.vim.ex_history.is_empty(), "the background tab's history is gone too"));
+    second.read_with(cx, |d, _| assert!(d.vim.search_history.is_empty()));
+}
+
+/// Security review #4: leaving a document cancels a save prompt's review
+/// there.
+#[gpui_kit::test]
+fn leaving_a_tab_cancels_its_save_review(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.review_before_save(Box::new(|_, _, _| panic!("the pending action must not run")), window, cx);
+        assert!(d.review.is_some());
+    });
+    view.update_in(cx, |this, window, cx| this.activate(0, 0, window, cx));
+    doc.read_with(cx, |d, _| assert!(d.review.is_none(), "cancelled, like Cancel"));
+}
+
+/// Security review #6 and #8: a save panel's result goes to the document it
+/// was opened for, whichever tab is in front; and if a file was opened into
+/// that document meanwhile, nothing is saved.
 #[gpui_kit::test]
 fn save_as_saves_the_document_it_was_opened_for(cx: &mut TestAppContext) {
     let dir = temp_dir("save-as");
@@ -96,58 +106,42 @@ fn save_as_saves_the_document_it_was_opened_for(cx: &mut TestAppContext) {
     std::fs::write(&plan, "the plan").unwrap();
     let (view, cx) = window(cx);
     type_unsaved(&view, "a new draft", cx);
-    let draft = view.read_with(cx, |this, _| this.editor.entity_id());
-    // The user opens plan.md in another tab while the panel is up...
+    let draft = front(&view, cx);
+    // While the panel is up, the user opens plan.md in another tab...
     let plan_for_tab = plan.clone();
     view.update_in(cx, move |this, window, cx| this.open_in_new_tab(plan_for_tab, window, cx));
     // ...then names the untitled document.
     let target = dir.join("draft.md");
     let target_for_save = target.clone();
-    view.update_in(cx, move |this, window, cx| this.finish_save_as(draft, target_for_save, window, cx, |_, _, _| {}));
+    draft.update_in(cx, move |d, window, cx| d.finish_save_as(target_for_save, window, cx, |_, _, _| {}));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "a new draft");
     assert_eq!(std::fs::read_to_string(&plan).unwrap(), "the plan", "plan.md untouched");
-    view.read_with(cx, |this, _| {
-        assert_eq!(this.tab_file(0), Some(target.clone()), "the draft's tab has the new name");
-        assert_eq!(this.tab_file(1), Some(plan.clone()), "plan.md's tab still shows plan.md");
-    });
-    // A tab closed before the panel closes: nothing is saved.
-    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
-    type_unsaved(&view, "short-lived", cx);
-    let closed = view.read_with(cx, |this, _| this.editor.entity_id());
-    view.update_in(cx, |this, window, cx| {
-        this.dirty = false;
-        this.remove_active_tab(window, cx);
-    });
-    let never = dir.join("never.md");
-    let never_for_save = never.clone();
-    view.update_in(cx, move |this, window, cx| {
-        this.finish_save_as(closed, never_for_save, window, cx, |_, _, _| panic!("nothing to save"))
-    });
-    assert!(!never.exists(), "a closed tab's save writes nothing");
+    draft.read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&target)));
+    front(&view, cx).read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&plan), "plan.md's tab still shows it"));
 
-    // Security review #8: a file opened into the untitled tab (which reuses
-    // its editor) while the panel is up isn't saved over.
+    // #8: a file opened into the untitled document while the panel is up.
     view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
-    let blank = view.read_with(cx, |this, _| this.editor.entity_id());
+    let blank = front(&view, cx);
     let notes = dir.join("notes.md");
     std::fs::write(&notes, "some notes").unwrap();
     let notes_for_open = notes.clone();
     view.update_in(cx, move |this, window, cx| this.open_path(notes_for_open, window, cx));
-    view.read_with(cx, |this, _| assert_eq!(this.editor.entity_id(), blank, "the same editor, now showing notes.md"));
+    assert_eq!(front(&view, cx), blank, "opened into the same document");
     let wrong = dir.join("wrong.md");
     let wrong_for_save = wrong.clone();
-    view.update_in(cx, move |this, window, cx| {
-        this.finish_save_as(blank, wrong_for_save, window, cx, |_, _, _| panic!("must not save"))
+    blank.update_in(cx, move |d, window, cx| {
+        d.finish_save_as(wrong_for_save, window, cx, |_, _, _| panic!("must not save"))
     });
     assert!(!wrong.exists(), "notes.md isn't written to the path chosen for the untitled document");
-    view.read_with(cx, |this, _| {
-        assert_eq!(this.file.as_ref(), Some(&notes), "the tab still shows notes.md");
-        assert!(this.status.as_ref().is_some_and(|s| s.error), "and says why nothing was saved");
+    blank.read_with(cx, |d, _| {
+        assert_eq!(d.file.as_ref(), Some(&notes), "the tab still shows notes.md");
+        assert!(d.status.as_ref().is_some_and(|s| s.error), "and says why nothing was saved");
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Moving a file updates every tab showing it, not just the active one.
+/// Moving a file updates every document showing it, not just the one in
+/// front.
 #[gpui_kit::test]
 fn moved_files_follow_in_background_tabs(cx: &mut TestAppContext) {
     let dir = temp_dir("moved");
@@ -156,15 +150,74 @@ fn moved_files_follow_in_background_tabs(cx: &mut TestAppContext) {
     std::fs::write(&note, "x").unwrap();
     let (view, cx) = window(cx);
     let note_for_tab = note.clone();
-    view.update_in(cx, move |this, window, cx| {
-        this.open_in_new_tab(note_for_tab, window, cx);
-        this.open_blank_tab(window, cx);
-    });
+    view.update_in(cx, move |this, window, cx| this.open_path(note_for_tab, window, cx));
+    let shown = front(&view, cx);
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
     let (from, to) = (dir.join("old"), dir.join("new"));
     view.update_in(cx, move |this, window, cx| this.path_moved(&from, &to, window, cx));
-    view.read_with(cx, |this, _| {
-        let tab = (0..this.tabs.len()).find(|&i| this.tab_file(i).is_some()).unwrap();
-        assert_eq!(this.tab_file(tab), Some(dir.join("new/note.md")));
-    });
+    shown.read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&dir.join("new/note.md"))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Split Right moves the current tab into a group of its own; again joins
+/// them.
+#[gpui_kit::test]
+fn split_right_and_join(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "left", cx);
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    type_unsaved(&view, "right", cx);
+    let right = front(&view, cx);
+    view.update_in(cx, |this, window, cx| this.split_right(&SplitRight, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![1, 1]);
+    assert_eq!(front(&view, cx), right, "the moved document has the focus");
+    view.read_with(cx, |this, _| assert_eq!(this.focused_group, 1));
+    view.update_in(cx, |this, window, cx| this.split_right(&SplitRight, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![2], "joined");
+    assert_eq!(front(&view, cx), right);
+}
+
+/// Split Right with a single tab starts an empty group; closing a group's
+/// last tab removes the group, not the window.
+#[gpui_kit::test]
+fn a_groups_last_tab_closes_the_group(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.split_right(&SplitRight, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![1, 1]);
+    let right = front(&view, cx);
+    right.update_in(cx, |d, window, cx| d.request_close(window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab_counts(&view, cx), vec![1]);
+    view.read_with(cx, |this, _| assert_eq!(this.focused_group, 0));
+}
+
+/// Open to the Side puts a file in the other group, and each document keeps
+/// its own view.
+#[gpui_kit::test]
+fn side_by_side_documents_keep_their_own_view(cx: &mut TestAppContext) {
+    let dir = temp_dir("side");
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    std::fs::write(&a, "# A").unwrap();
+    std::fs::write(&b, "# B").unwrap();
+    let (view, cx) = window(cx);
+    let a_for_open = a.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(a_for_open, window, cx));
+    let left = front(&view, cx);
+    let b_for_side = b.clone();
+    view.update_in(cx, move |this, window, cx| this.open_to_the_side(b_for_side, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![1, 1]);
+    let right = front(&view, cx);
+    right.read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&b)));
+
+    left.update(cx, |d, cx| d.set_layout(Layout::Read, cx));
+    right.update(cx, |d, cx| d.set_layout(Layout::Edit, cx));
+    left.read_with(cx, |d, _| assert_eq!(d.settings.layout, Layout::Read));
+    right.read_with(cx, |d, _| assert_eq!(d.settings.layout, Layout::Edit));
+
+    // Opening a file that's already in the other group goes to it.
+    let a_again = a.clone();
+    view.update_in(cx, move |this, window, cx| this.open_to_the_side(a_again, window, cx));
+    assert_eq!(front(&view, cx), left);
+    assert_eq!(tab_counts(&view, cx), vec![1, 1], "no duplicate");
     std::fs::remove_dir_all(&dir).unwrap();
 }

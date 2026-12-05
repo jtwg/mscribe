@@ -1,55 +1,44 @@
-//! Tabs: several documents in one window.
+//! Tabs and groups: the documents in a window.
 //!
-//! The active tab's document lives in the window's own fields, so all the
-//! document code works on "the current document" as before. The other tabs'
-//! documents are parked in `Doc`s and swapped in when their tab is chosen.
-//! Each keeps its own editor (with its undo history), preview, scroll
-//! position, find, Vim state and review.
+//! A window shows one or more groups side by side; each group has its own
+//! tabs, one of them active. Each tab is a `DocView`, a self-contained
+//! document (editor, preview, find, Vim, review…). One group has the focus:
+//! its active document is "the document" for menus, the title bar and the
+//! status bar.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::h_flex;
-use gpui_kit::component::input::{EditorState, InputEvent, RangeDecorationCollection};
+use gpui_kit::base::{Selectable as _, h_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{DiskNotice, MainWindow, find, review, scroll_sync};
-use crate::settings::Settings;
-use crate::vim::{Vim, history::History};
+use super::MainWindow;
+use super::doc::{DocEvent, DocView};
+use crate::settings::{Layout, ReadingWidth};
 
-actions!(mscribe, [NewTab, CloseTab, ShowNextTab, ShowPreviousTab, MoveTabToNewWindow]);
+actions!(mscribe, [NewTab, CloseTab, ShowNextTab, ShowPreviousTab, MoveTabToNewWindow, SplitRight]);
 
-/// A document in a tab that isn't the active one.
-pub(super) struct Doc {
-    file: Option<PathBuf>,
-    dirty: bool,
-    disk_text: Option<String>,
-    disk_notice: Option<DiskNotice>,
-    editor: Entity<EditorState>,
-    preview: Entity<TextViewState>,
-    preview_scroll: ScrollHandle,
-    pending_anchor: Option<String>,
-    plain_text: bool,
-    vim: Vim,
-    vim_head: usize,
-    vim_message: Option<SharedString>,
-    block_cursor: Option<RangeDecorationCollection>,
-    block_cursor_at: Option<std::ops::Range<usize>>,
-    vim_undo: History,
-    find: find::FindState,
-    scroll_sync: scroll_sync::ScrollSync,
-    review: Option<review::Review>,
-    subscriptions: Vec<Subscription>,
+/// At most this many groups side by side.
+const MAX_GROUPS: usize = 2;
+
+/// What to do once every document has been asked about unsaved changes.
+pub(super) type WindowThen = Box<dyn FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>;
+
+/// One group of tabs.
+pub(super) struct Group {
+    pub(super) tabs: Vec<Entity<DocView>>,
+    pub(super) active: usize,
 }
 
 /// A tab being dragged to a new place.
 #[derive(Clone)]
-struct DraggedTab {
-    ix: usize,
+pub(super) struct DraggedTab {
+    pub(super) group: usize,
+    pub(super) ix: usize,
     title: SharedString,
 }
 
@@ -67,226 +56,196 @@ impl Render for DraggedTab {
     }
 }
 
-/// A document's editor and preview, and the subscriptions that keep the
-/// window in step with them.
-pub(super) fn new_editor(
-    settings: &Settings,
-    window: &mut Window,
-    cx: &mut Context<MainWindow>,
-) -> (Entity<EditorState>, Entity<TextViewState>, Vec<Subscription>) {
-    let editor = cx.new(|cx| {
-        EditorState::new(window, cx)
-            .language("markdown")
-            .soft_wrap(settings.wrap_lines)
-            .line_number(settings.show_line_numbers)
+/// Continue with the window after a document has finished something (a
+/// save prompt, say). Deferred: the document's update may itself be running
+/// inside the window's.
+fn then_in_window(
+    main: WeakEntity<MainWindow>,
+    window: &Window,
+    cx: &mut App,
+    f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
+) {
+    let handle = window.window_handle();
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| main.update(cx, |this, cx| f(this, window, cx)));
     });
-    let preview = cx.new(|cx| TextViewState::markdown("", cx));
-    let subs = vec![
-        cx.subscribe_in(&editor, window, |this, editor, event: &InputEvent, window, cx| {
-            // Only the active tab's editor can change.
-            if let InputEvent::Change = event
-                && *editor == this.editor
-            {
-                this.sync_text_changed();
-                this.sync_preview(cx);
-                this.update_dirty(window, cx);
-            }
-        }),
-        // Keyboard scrolling in the editor (paging, moving the cursor).
-        cx.observe_in(&editor, window, |this, editor, window, cx| {
-            if editor == this.editor {
-                this.editor_maybe_scrolled(window, cx);
-            }
-        }),
-        // Mouse clicks and other editor-side moves: keep Vim's block cursor
-        // in step.
-        cx.observe(&editor, |this, editor, cx| {
-            if editor == this.editor {
-                this.sync_vim_cursor(cx);
-            }
-        }),
-    ];
-    (editor, preview, subs)
 }
 
 impl MainWindow {
-    /// Swap the window's current document with `doc`, returning the one that
-    /// was current.
-    fn swap_doc(&mut self, mut doc: Doc) -> Doc {
-        use std::mem::swap;
-        swap(&mut self.file, &mut doc.file);
-        swap(&mut self.dirty, &mut doc.dirty);
-        swap(&mut self.disk_text, &mut doc.disk_text);
-        swap(&mut self.disk_notice, &mut doc.disk_notice);
-        swap(&mut self.editor, &mut doc.editor);
-        swap(&mut self.preview, &mut doc.preview);
-        swap(&mut self.preview_scroll, &mut doc.preview_scroll);
-        swap(&mut self.pending_anchor, &mut doc.pending_anchor);
-        swap(&mut self.plain_text, &mut doc.plain_text);
-        swap(&mut self.vim, &mut doc.vim);
-        swap(&mut self.vim_head, &mut doc.vim_head);
-        swap(&mut self.vim_message, &mut doc.vim_message);
-        swap(&mut self.block_cursor, &mut doc.block_cursor);
-        swap(&mut self.block_cursor_at, &mut doc.block_cursor_at);
-        swap(&mut self.vim_undo, &mut doc.vim_undo);
-        swap(&mut self.find, &mut doc.find);
-        swap(&mut self.scroll_sync, &mut doc.scroll_sync);
-        swap(&mut self.review, &mut doc.review);
-        swap(&mut self.doc_subscriptions, &mut doc.subscriptions);
+    /// The document in front: the focused group's active tab.
+    pub(super) fn doc(&self) -> &Entity<DocView> {
+        let group = &self.groups[self.focused_group];
+        &group.tabs[group.active]
+    }
+
+    /// Every document in the window.
+    pub(super) fn all_docs(&self) -> impl Iterator<Item = &Entity<DocView>> {
+        self.groups.iter().flat_map(|g| g.tabs.iter())
+    }
+
+    /// Where a document is: (group, tab).
+    pub(super) fn position_of(&self, doc: EntityId) -> Option<(usize, usize)> {
+        self.groups
+            .iter()
+            .enumerate()
+            .find_map(|(g, group)| group.tabs.iter().position(|d| d.entity_id() == doc).map(|t| (g, t)))
+    }
+
+    /// A new, empty document, wired to this window.
+    pub(super) fn new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<DocView> {
+        let shared = self.shared();
+        let doc = cx.new(|cx| DocView::new(shared, window, cx));
+        let sub = cx.subscribe_in(&doc, window, |this, doc, event: &DocEvent, window, cx| {
+            this.on_doc_event(doc.clone(), event, window, cx)
+        });
+        self.subscriptions.push(sub);
         doc
     }
 
-    /// A new, empty document.
-    fn empty_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Doc {
-        let (editor, preview, subscriptions) = new_editor(&self.settings, window, cx);
-        Doc {
-            file: None,
-            dirty: false,
-            disk_text: None,
-            disk_notice: None,
-            editor,
-            preview,
-            preview_scroll: ScrollHandle::new(),
-            pending_anchor: None,
-            plain_text: false,
-            vim: super::vim_adapter::new_vim(),
-            vim_head: 0,
-            vim_message: None,
-            block_cursor: None,
-            block_cursor_at: None,
-            vim_undo: History::default(),
-            find: find::FindState::default(),
-            scroll_sync: scroll_sync::ScrollSync::default(),
-            review: None,
-            subscriptions,
-        }
-    }
-
-    /// Whether any tab has unsaved changes.
-    pub(super) fn any_dirty(&self) -> bool {
-        self.dirty || self.tabs.iter().flatten().any(|d| d.dirty)
-    }
-
-    /// The active tab is an empty, unchanged document.
-    pub(super) fn tab_is_blank(&self) -> bool {
-        self.file.is_none() && !self.dirty
-    }
-
-    /// The tab showing `path`, if any.
-    pub(super) fn tab_with_file(&self, path: &std::path::Path) -> Option<usize> {
-        (0..self.tabs.len()).find(|&i| match &self.tabs[i] {
-            None => self.file.as_deref() == Some(path),
-            Some(doc) => doc.file.as_deref() == Some(path),
-        })
-    }
-
-    /// The tab whose document uses `editor` (each document has its own).
-    pub(super) fn tab_with_editor(&self, editor: EntityId) -> Option<usize> {
-        (0..self.tabs.len()).find(|&i| match &self.tabs[i] {
-            None => self.editor.entity_id() == editor,
-            Some(doc) => doc.editor.entity_id() == editor,
-        })
-    }
-
-    /// A file or folder moved: parked tabs showing it, or a file inside it,
-    /// follow it to the new path.
-    pub(super) fn parked_paths_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
-        for doc in self.tabs.iter_mut().flatten() {
-            if let Some(file) = &doc.file
-                && let Ok(rest) = file.strip_prefix(from)
-            {
-                doc.file = Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+    fn on_doc_event(&mut self, doc: Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            DocEvent::Changed => {
+                if doc == *self.doc() {
+                    self.update_title(window, cx);
+                }
+                cx.notify();
+            }
+            DocEvent::FileChanged => {
+                let file = doc.read(cx).file.clone();
+                if doc == *self.doc() {
+                    self.settings.last_file = file.clone();
+                    self.save_settings(cx);
+                    self.update_title(window, cx);
+                }
+                self.refresh_watches(cx);
+                // A new file may belong in a sidebar folder.
+                if let Some(file) = file {
+                    for ix in 0..self.folders.len() {
+                        if file.starts_with(&self.folders[ix].path) && self.folders[ix].tree.is_some() {
+                            self.rescan(ix, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            DocEvent::Open { path, anchor } => {
+                // A link: open it in this document's group.
+                if let Some((g, _)) = self.position_of(doc.entity_id()) {
+                    self.focused_group = g;
+                }
+                self.open_path_at(path.clone(), anchor.clone(), window, cx);
+            }
+            DocEvent::Close => self.remove_doc(doc.entity_id(), window, cx),
+            DocEvent::ViewChanged => {
+                // New documents open the way this one was last shown.
+                let (layout, width) = (doc.read(cx).settings.layout, doc.read(cx).settings.width);
+                self.settings.layout = layout;
+                self.settings.width = width;
+                self.save_settings(cx);
+                self.refresh_menus(cx);
+                cx.notify();
             }
         }
     }
 
-    /// The file shown in tab `ix`.
-    pub(super) fn tab_file(&self, ix: usize) -> Option<PathBuf> {
-        match self.tabs.get(ix)? {
-            None => self.file.clone(),
-            Some(doc) => doc.file.clone(),
-        }
+    /// The window title and the unsaved-changes dot follow the document in
+    /// front.
+    pub(super) fn update_title(&self, window: &mut Window, cx: &App) {
+        let doc = self.doc().read(cx);
+        let title = match &doc.file {
+            Some(_) => format!("{} — mscribe", doc.title()),
+            None => "mscribe".into(),
+        };
+        window.set_window_title(&crate::links::display_safe(&title));
+        window.set_window_edited(doc.dirty);
     }
 
-    /// Forget Vim history in the parked tabs.
-    pub(super) fn forget_parked_vim_history(&mut self) {
-        for doc in self.tabs.iter_mut().flatten() {
-            doc.vim.ex_history.clear();
-            doc.vim.search_history.clear();
-        }
+    /// Whether any document has unsaved changes.
+    pub(super) fn any_dirty(&self, cx: &App) -> bool {
+        self.all_docs().any(|d| d.read(cx).dirty)
     }
 
-    /// Leaving the active tab cancels a save prompt's review there, like
-    /// Cancel, so its pending action (closing, quitting…) can't run later
-    /// from a tab the user has moved away from (security review).
-    fn leave_tab(&mut self) {
-        if matches!(self.review.as_ref().map(review::Review::kind), Some(review::ReviewKind::BeforeSave(_))) {
-            self.review = None;
-        }
+    /// The tab showing `path`: in the focused group first, then any group.
+    pub(super) fn tab_with_file(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
+        let in_group = |g: usize| {
+            self.groups[g].tabs.iter().position(|d| d.read(cx).file.as_deref() == Some(path)).map(|t| (g, t))
+        };
+        in_group(self.focused_group).or_else(|| (0..self.groups.len()).find_map(in_group))
     }
 
-    /// Make tab `ix` the active one.
-    pub(super) fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix == self.active_tab || ix >= self.tabs.len() {
+    /// Bring a tab to the front and focus its group.
+    pub(super) fn activate(&mut self, group: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if group >= self.groups.len() || tab >= self.groups[group].tabs.len() {
             return;
         }
-        self.leave_tab();
-        let Some(doc) = self.tabs[ix].take() else { return };
-        let previous = self.swap_doc(doc);
-        self.tabs[self.active_tab] = Some(previous);
-        self.active_tab = ix;
-        self.tab_became_active(window, cx);
-    }
-
-    /// Bring the window in line with the newly active document.
-    fn tab_became_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = match &self.file {
-            Some(f) => format!("{} — mscribe", f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
-            None => "mscribe".to_string(),
-        };
-        window.set_window_title(&title);
-        window.set_window_edited(self.dirty);
-        // Settings may have changed while this tab was in the background.
-        let (numbers, wrap) = (self.settings.show_line_numbers, self.settings.wrap_lines);
-        self.editor.update(cx, |e, cx| {
-            e.set_line_number(numbers, window, cx);
-            e.set_soft_wrap(wrap, window, cx);
+        if (group, tab) != (self.focused_group, self.groups[self.focused_group].active) {
+            // Leaving a document cancels a save prompt's review there, so its
+            // pending action can't run later from elsewhere (security review).
+            self.doc().update(cx, |d, cx| d.cancel_save_review(cx));
+        }
+        self.groups[group].active = tab;
+        self.focused_group = group;
+        let doc = self.doc().clone();
+        // It may have changed on disk while it was in the background.
+        doc.update(cx, |d, cx| {
+            d.check_disk(window, cx);
+            d.focus(window, cx);
         });
-        self.apply_vim_mode(cx);
-        self.refresh_watches();
-        // It may have changed on disk while it wasn't watched.
-        self.check_disk(window, cx);
-        self.settings.last_file = self.file.clone();
-        self.editor.update(cx, |e, cx| e.focus(window, cx));
+        self.settings.last_file = doc.read(cx).file.clone();
+        self.update_title(window, cx);
         self.refresh_menus(cx);
         cx.notify();
     }
 
-    /// File › New Tab (⌘T): a new, empty tab after the current one.
-    pub(super) fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_blank_tab(window, cx);
+    /// Focus a group (clicked into), without changing its tab.
+    pub(super) fn focus_group(&mut self, group: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if group != self.focused_group && group < self.groups.len() {
+            let tab = self.groups[group].active;
+            self.activate(group, tab, window, cx);
+        }
     }
 
-    pub(super) fn open_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_tab();
-        let doc = self.empty_doc(window, cx);
-        let previous = self.swap_doc(doc);
-        self.tabs[self.active_tab] = Some(previous);
-        self.active_tab += 1;
-        self.tabs.insert(self.active_tab, None);
-        self.tab_became_active(window, cx);
+    /// Open `path` in the focused group: in the tab already showing it, else
+    /// in the current tab, or in a new tab if the current one has unsaved
+    /// changes.
+    pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path_at(path, None, window, cx);
     }
 
-    /// Open `path` in a new tab (or the tab already showing it).
-    pub(crate) fn open_in_new_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.tab_with_file(&path) {
-            self.activate_tab(ix, window, cx);
+    /// As `open_path`, then go to heading `anchor`.
+    pub(super) fn open_path_at(
+        &mut self,
+        path: PathBuf,
+        anchor: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((g, t)) = self.tab_with_file(&path, cx) {
+            self.activate(g, t, window, cx);
+            if let Some(anchor) = anchor {
+                self.doc().clone().update(cx, |d, cx| d.jump_to_anchor(&anchor, window, cx));
+            }
             return;
         }
-        if !self.tab_is_blank() {
+        if self.doc().read(cx).dirty {
             self.open_blank_tab(window, cx);
         }
-        self.load_file(path, window, cx);
+        let doc = self.doc().clone();
+        doc.update(cx, |d, cx| d.open(path, anchor, window, cx));
+    }
+
+    /// Open `path` in a new tab of the focused group (or the tab already
+    /// showing it).
+    pub(crate) fn open_in_new_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((g, t)) = self.tab_with_file(&path, cx) {
+            self.activate(g, t, window, cx);
+            return;
+        }
+        if !self.doc().read(cx).is_blank() {
+            self.open_blank_tab(window, cx);
+        }
+        let doc = self.doc().clone();
+        doc.update(cx, |d, cx| d.open(path, None, window, cx));
     }
 
     /// Open `path` in a new window.
@@ -296,73 +255,122 @@ impl MainWindow {
         });
     }
 
-    /// File › Close Tab (⌘W): close the active tab, asking about unsaved
-    /// changes; the last tab closes the window.
+    /// File › New Tab (⌘T): a new, empty tab after the current one.
+    pub(super) fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_blank_tab(window, cx);
+    }
+
+    pub(super) fn open_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.new_doc(window, cx);
+        let g = self.focused_group;
+        let at = self.groups[g].active + 1;
+        self.groups[g].tabs.insert(at, doc);
+        self.activate(g, at, window, cx);
+    }
+
+    /// File › Close Tab (⌘W): close the document in front, asking about
+    /// unsaved changes; the window's last tab closes the window.
     pub(super) fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = self.active_tab;
-        self.close_tab(ix, window, cx);
+        let doc = self.doc().clone();
+        doc.update(cx, |d, cx| d.request_close(window, cx));
     }
 
-    pub(super) fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate_tab(ix, window, cx);
-        self.confirm_discard(window, cx, |this, window, cx| this.remove_active_tab(window, cx));
+    /// Close a tab, asking about unsaved changes.
+    pub(super) fn close_tab(&mut self, group: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(group, tab, window, cx);
+        let doc = self.doc().clone();
+        doc.update(cx, |d, cx| d.request_close(window, cx));
     }
 
-    /// Drop the active tab without asking.
-    pub(super) fn remove_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.len() <= 1 {
+    /// Drop a document's tab without asking. An empty group goes away; the
+    /// window's last tab closes the window.
+    pub(super) fn remove_doc(&mut self, doc: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((g, t)) = self.position_of(doc) else { return };
+        if self.groups.len() == 1 && self.groups[0].tabs.len() == 1 {
             window.remove_window();
             return;
         }
-        let next = if self.active_tab + 1 < self.tabs.len() { self.active_tab + 1 } else { self.active_tab - 1 };
-        let Some(doc) = self.tabs[next].take() else { return };
-        drop(self.swap_doc(doc));
-        self.tabs.remove(self.active_tab);
-        self.active_tab = if next > self.active_tab { next - 1 } else { next };
-        self.tab_became_active(window, cx);
+        self.groups[g].tabs.remove(t);
+        if self.groups[g].tabs.is_empty() {
+            self.groups.remove(g);
+            if self.focused_group >= self.groups.len() || (self.focused_group > g) {
+                self.focused_group = self.focused_group.saturating_sub(1);
+            }
+        } else if self.groups[g].active >= self.groups[g].tabs.len() || (self.groups[g].active > t) {
+            self.groups[g].active = self.groups[g].active.saturating_sub(1);
+        }
+        let g = self.focused_group.min(self.groups.len() - 1);
+        let t = self.groups[g].active;
+        self.focused_group = g;
+        // Activate without the "leaving" step: the document left is gone.
+        self.groups[g].active = t;
+        let front = self.doc().clone();
+        front.update(cx, |d, cx| {
+            d.check_disk(window, cx);
+            d.focus(window, cx);
+        });
+        self.settings.last_file = front.read(cx).file.clone();
+        self.update_title(window, cx);
+        self.refresh_menus(cx);
+        self.refresh_watches(cx);
+        cx.notify();
     }
 
-    fn close_other_tabs(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // Close from the end, so the indices of tabs still to close stay put;
-        // each one asks about unsaved changes in turn.
-        let Some(ix) = (0..self.tabs.len()).rev().find(|&i| i != keep) else {
-            self.activate_tab(keep.min(self.tabs.len() - 1), window, cx);
+    /// Close every tab of `keep`'s group but `keep`, one at a time, each
+    /// asking about unsaved changes in turn; Cancel stops.
+    fn close_other_tabs(&mut self, keep: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((g, _)) = self.position_of(keep) else { return };
+        let Some(next) = self.groups[g].tabs.iter().rev().find(|d| d.entity_id() != keep).cloned() else {
+            if let Some((g, t)) = self.position_of(keep) {
+                self.activate(g, t, window, cx);
+            }
             return;
         };
-        let keep = if ix < keep { keep - 1 } else { keep };
-        self.activate_tab(ix, window, cx);
-        self.confirm_discard(window, cx, move |this, window, cx| {
-            this.remove_active_tab(window, cx);
-            this.close_other_tabs(keep, window, cx);
+        if let Some((ng, nt)) = self.position_of(next.entity_id()) {
+            self.activate(ng, nt, window, cx);
+        }
+        let main = cx.entity().downgrade();
+        let next_id = next.entity_id();
+        next.update(cx, |d, cx| {
+            d.confirm_discard(window, cx, move |_, window, cx| {
+                then_in_window(main, window, cx, move |this, window, cx| {
+                    this.remove_doc(next_id, window, cx);
+                    this.close_other_tabs(keep, window, cx);
+                });
+            })
         });
     }
 
     pub(super) fn show_next_tab(&mut self, _: &ShowNextTab, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.tabs.len();
-        self.activate_tab((self.active_tab + 1) % n, window, cx);
+        let g = self.focused_group;
+        let n = self.groups[g].tabs.len();
+        self.activate(g, (self.groups[g].active + 1) % n, window, cx);
     }
 
     pub(super) fn show_previous_tab(&mut self, _: &ShowPreviousTab, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.tabs.len();
-        self.activate_tab((self.active_tab + n - 1) % n, window, cx);
+        let g = self.focused_group;
+        let n = self.groups[g].tabs.len();
+        self.activate(g, (self.groups[g].active + n - 1) % n, window, cx);
     }
 
     /// Window › Move Tab to New Window: the document, unsaved changes
     /// included, moves to a window of its own (its undo history stays
-    /// behind).
+    /// behind). The new window is opened and given the text first; only then
+    /// does the tab go (security review).
     pub(super) fn move_tab_to_new_window(
         &mut self,
         _: &MoveTabToNewWindow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tabs.len() <= 1 {
+        if self.all_docs().count() <= 1 {
             return;
         }
-        let file = self.file.clone();
-        let text = self.dirty.then(|| self.editor.read(cx).value().to_string());
-        // Open the new window and hand over unsaved text first; only then
-        // let go of the tab (security review: never drop it on a failure).
+        let doc = self.doc().clone();
+        let (file, text) = {
+            let d = doc.read(cx);
+            (d.file.clone(), d.dirty.then(|| d.editor.read(cx).value().to_string()))
+        };
         let Some((handle, view)) = super::windows::open_window(file, false, cx) else {
             self.status = Some(super::Status::error("Couldn't open a new window; the tab stays here"));
             cx.notify();
@@ -381,66 +389,233 @@ impl MainWindow {
                 return;
             }
         }
-        self.dirty = false;
-        self.remove_active_tab(window, cx);
+        doc.update(cx, |d, _| d.dirty = false);
+        self.remove_doc(doc.entity_id(), window, cx);
     }
 
     /// Unsaved text handed over from another window.
-    fn take_unsaved_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
-        self.sync_preview(cx);
-        self.update_dirty(window, cx);
+    pub(super) fn take_unsaved_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.doc().clone();
+        doc.update(cx, |d, cx| {
+            d.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+            d.sync_preview(cx);
+            d.update_dirty(window, cx);
+        });
     }
 
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+    /// Move a tab within or between groups (to just before `to`'s tab, or the
+    /// end of the group when `to.1` is past it).
+    pub(super) fn move_tab(
+        &mut self,
+        from: (usize, usize),
+        to: (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to || from.0 >= self.groups.len() || to.0 >= self.groups.len() {
             return;
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        // Follow the active tab (the empty slot) to its new place.
-        self.active_tab = self.tabs.iter().position(Option::is_none).unwrap_or(0);
+        if from.1 >= self.groups[from.0].tabs.len() {
+            return;
+        }
+        let doc = self.groups[from.0].tabs.remove(from.1);
+        let id = doc.entity_id();
+        let to_ix = to.1.min(self.groups[to.0].tabs.len());
+        self.groups[to.0].tabs.insert(to_ix, doc);
+        if self.groups[from.0].tabs.is_empty() {
+            self.groups.remove(from.0);
+            self.focused_group = 0;
+        } else {
+            let n = self.groups[from.0].tabs.len();
+            self.groups[from.0].active = self.groups[from.0].active.min(n - 1);
+        }
+        if let Some((g, t)) = self.position_of(id) {
+            // `activate` would cancel a review in the moved document itself.
+            self.focused_group = g;
+            self.groups[g].active = t;
+            self.update_title(window, cx);
+            self.refresh_menus(cx);
+            cx.notify();
+        }
+    }
+
+    /// Ask about unsaved changes in every document, one after another, then
+    /// `then`.
+    pub(super) fn confirm_discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>, then: WindowThen) {
+        let dirty = self.all_docs().find(|d| d.read(cx).dirty).cloned();
+        let Some(doc) = dirty else {
+            then(self, window, cx);
+            return;
+        };
+        if let Some((g, t)) = self.position_of(doc.entity_id()) {
+            self.activate(g, t, window, cx);
+        }
+        let main = cx.entity().downgrade();
+        doc.update(cx, |d, cx| {
+            d.confirm_discard(window, cx, move |_, window, cx| {
+                then_in_window(main, window, cx, move |this, window, cx| this.confirm_discard_all(window, cx, then));
+            })
+        });
+    }
+
+    /// View › Split Right (⌘\\): with one group, the current tab moves into
+    /// a new group on the right (or, if it's the only tab, the new group
+    /// starts empty); with two, they join back into one.
+    pub(super) fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.len() >= MAX_GROUPS {
+            self.join_groups(window, cx);
+            return;
+        }
+        let g = self.focused_group;
+        if self.groups[g].tabs.len() > 1 {
+            let t = self.groups[g].active;
+            let doc = self.groups[g].tabs.remove(t);
+            self.groups[g].active = self.groups[g].active.min(self.groups[g].tabs.len() - 1);
+            self.groups.insert(g + 1, Group { tabs: vec![doc], active: 0 });
+        } else {
+            let doc = self.new_doc(window, cx);
+            self.groups.insert(g + 1, Group { tabs: vec![doc], active: 0 });
+        }
+        // Don't cancel anything in the moved document: just focus it.
+        self.focused_group = g + 1;
+        let front = self.doc().clone();
+        front.update(cx, |d, cx| d.focus(window, cx));
+        self.update_title(window, cx);
+        self.refresh_menus(cx);
         cx.notify();
     }
 
-    /// Ask about unsaved changes in every tab, one after another, then `then`.
-    pub(super) fn confirm_discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>, then: review::Then) {
-        let dirty = (0..self.tabs.len()).find(|&i| match &self.tabs[i] {
-            None => self.dirty,
-            Some(doc) => doc.dirty,
-        });
-        match dirty {
-            None => then(self, window, cx),
-            Some(ix) => {
-                self.activate_tab(ix, window, cx);
-                self.confirm_discard(window, cx, move |this, window, cx| this.confirm_discard_all(window, cx, then));
+    /// Put every group's tabs back into one group, in order. Empty, unchanged
+    /// documents from the second group are dropped.
+    fn join_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.len() < 2 {
+            return;
+        }
+        let front = self.doc().entity_id();
+        let rest: Vec<Group> = self.groups.drain(1..).collect();
+        for group in rest {
+            for doc in group.tabs {
+                if doc.read(cx).is_blank() && doc.entity_id() != front {
+                    continue;
+                }
+                self.groups[0].tabs.push(doc);
             }
         }
+        let t = self.groups[0].tabs.iter().position(|d| d.entity_id() == front).unwrap_or(0);
+        self.focused_group = 0;
+        self.groups[0].active = t;
+        self.update_title(window, cx);
+        self.refresh_menus(cx);
+        cx.notify();
     }
 
-    /// The tab bar, when there's more than one tab.
-    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.tabs.len() < 2 {
-            return None;
+    /// Open `path` in the other group (creating it if there's only one), so
+    /// it's side by side with the document in front.
+    pub(super) fn open_to_the_side(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((g, t)) = self.tab_with_file(&path, cx)
+            && g != self.focused_group
+        {
+            self.activate(g, t, window, cx);
+            return;
         }
+        let other = if self.groups.len() < MAX_GROUPS {
+            let doc = self.new_doc(window, cx);
+            let at = self.focused_group + 1;
+            self.groups.insert(at, Group { tabs: vec![doc], active: 0 });
+            at
+        } else if self.focused_group == 0 {
+            1
+        } else {
+            0
+        };
+        let tab = self.groups[other].active;
+        self.activate(other, tab, window, cx);
+        self.open_in_new_tab(path, window, cx);
+    }
+
+    /// The toolbar's split button: Split Right, or Join when split.
+    pub(super) fn render_split_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let split = self.groups.len() > 1;
+        Button::new("split-groups")
+            .icon(IconName::SquareSplitHorizontal)
+            .small()
+            .ghost()
+            .selected(split)
+            .tooltip(if split { "Join Side-by-Side Documents (⌘\\)" } else { "Split Right (⌘\\)" })
+            .on_click(cx.listener(|this, _, window, cx| this.split_right(&SplitRight, window, cx)))
+            .into_any_element()
+    }
+
+    /// The view controls for group `g`'s document: Edit / Split / Read and,
+    /// in Read, the reading width, as compact icons.
+    fn render_view_controls(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
+        let doc = self.groups[g].tabs[self.groups[g].active].read(cx);
+        if doc.plain_text || doc.is_blank() {
+            return div().into_any_element();
+        }
+        let (layout, width) = (doc.settings.layout, doc.settings.width);
+        let id = |name: &str| SharedString::from(format!("{name}-{g}"));
+        let view_button = |name: &str, icon: IconName, tip: &'static str, this_layout: Layout| {
+            Button::new(id(name)).icon(icon).xsmall().ghost().selected(layout == this_layout).tooltip(tip).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.focus_group(g, window, cx);
+                    let doc = this.doc().clone();
+                    doc.update(cx, |d, cx| d.set_layout(this_layout, cx));
+                }),
+            )
+        };
+        let width_button = |name: &str, icon: IconName, tip: &'static str, this_width: ReadingWidth| {
+            Button::new(id(name)).icon(icon).xsmall().ghost().selected(width == this_width).tooltip(tip).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.focus_group(g, window, cx);
+                    let doc = this.doc().clone();
+                    doc.update(cx, |d, cx| d.set_width(this_width, cx));
+                }),
+            )
+        };
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .px_1()
+            .when(layout == Layout::Read, |d| {
+                d.child(width_button(
+                    "width-readable",
+                    IconName::FoldHorizontal,
+                    "Readable Width",
+                    ReadingWidth::Readable,
+                ))
+                .child(width_button("width-wide", IconName::UnfoldHorizontal, "Wide", ReadingWidth::Wide))
+                .child(width_button("width-full", IconName::MoveHorizontal, "Full Width", ReadingWidth::Full))
+                .child(div().w(px(1.)).h(px(16.)).mx_1().bg(cx.theme().border))
+            })
+            .child(view_button("view-edit", IconName::SquarePen, "Edit (⌘1)", Layout::Edit))
+            .child(view_button("view-split", IconName::Columns2, "Split: Source and Preview (⌘2)", Layout::Split))
+            .child(view_button("view-read", IconName::BookOpen, "Read (⌘3)", Layout::Read))
+            .into_any_element()
+    }
+
+    /// The tab bar of group `g`, with the view controls of its active
+    /// document on the right. The tabs show when there's more than one, or
+    /// more than one group.
+    pub(super) fn render_tab_bar(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (bar_bg, active_bg, border, muted, hover) =
             (theme.title_bar, theme.background, theme.border, theme.muted_foreground, theme.secondary_hover);
-        let tabs = (0..self.tabs.len()).map(|ix| {
-            let (file, dirty) = match &self.tabs[ix] {
-                None => (self.file.as_ref(), self.dirty),
-                Some(doc) => (doc.file.as_ref(), doc.dirty),
+        let group = &self.groups[g];
+        let focused = g == self.focused_group;
+        let show_tabs = group.tabs.len() > 1 || self.groups.len() > 1;
+        let mut tabs = Vec::new();
+        for (ix, doc) in group.tabs.iter().enumerate().filter(|_| show_tabs) {
+            let (title, dirty) = {
+                let d = doc.read(cx);
+                (SharedString::from(crate::links::display_safe(&d.title())), d.dirty)
             };
-            let title: SharedString = file
-                .and_then(|f| f.file_name())
-                .map(|n| crate::links::display_safe(&n.to_string_lossy()))
-                .unwrap_or_else(|| "Untitled".into())
-                .into();
-            let active = ix == self.active_tab;
-            let group = SharedString::from(format!("tab-{ix}"));
-            h_flex()
-                .id(("tab", ix))
-                .group(group.clone())
+            let active = ix == group.active;
+            let hover_group = SharedString::from(format!("tab-{g}-{ix}"));
+            let doc_id = doc.entity_id();
+            let tab = h_flex()
+                .id(("tab", g * 10_000 + ix))
+                .group(hover_group.clone())
                 .flex_1()
                 .min_w(px(80.))
                 .max_w(px(220.))
@@ -451,12 +626,13 @@ impl MainWindow {
                 .border_r_1()
                 .border_color(border)
                 .when(active, |d| d.bg(active_bg))
+                .when(active && !focused, |d| d.text_color(muted))
                 .when(!active, |d| d.text_color(muted).hover(move |s| s.bg(hover)))
                 .child(div().flex_1().min_w_0().text_sm().truncate().child(title.clone()))
                 // Unsaved: a dot, which turns into the close button on hover.
                 .child(
                     div()
-                        .id(("tab-close", ix))
+                        .id(("tab-close", g * 10_000 + ix))
                         .size(px(18.))
                         .flex_none()
                         .flex()
@@ -464,65 +640,94 @@ impl MainWindow {
                         .justify_center()
                         .rounded_sm()
                         .hover(move |s| s.bg(hover))
-                        .map(|d| {
-                            if dirty {
-                                d.child(div().size(px(7.)).rounded_full().bg(muted).group_hover(group.clone(), |s| s.invisible()))
-                            } else {
-                                d
-                            }
+                        .when(dirty, |d| {
+                            d.child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(muted)
+                                    .group_hover(hover_group.clone(), |s| s.invisible()),
+                            )
                         })
                         .child(
                             div()
                                 .absolute()
-                                .when(!active, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
-                                .when(dirty, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                                .when(!active, |d| d.invisible().group_hover(hover_group.clone(), |s| s.visible()))
+                                .when(dirty, |d| d.invisible().group_hover(hover_group.clone(), |s| s.visible()))
                                 .child(Icon::new(IconName::X).size_3()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_tab(ix, window, cx);
+                            this.close_tab(g, ix, window, cx);
                         })),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.activate_tab(ix, window, cx)))
-                .on_drag(DraggedTab { ix, title: title.clone() }, |tab, _, _, cx| cx.new(|_| tab.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(g, ix, window, cx)))
+                .on_drag(DraggedTab { group: g, ix, title: title.clone() }, |tab, _, _, cx| cx.new(|_| tab.clone()))
                 .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(hover))
-                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| this.move_tab(dragged.ix, ix, cx)))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    this.move_tab((dragged.group, dragged.ix), (g, ix), window, cx)
+                }))
                 .context_menu({
                     let view = cx.entity().downgrade();
                     move |menu: PopupMenu, _, _| {
-                        let item = |label: &'static str, f: Box<dyn Fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>| {
+                        let item = |label: &'static str,
+                                    f: Box<dyn Fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>| {
                             let view = view.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                 view.update(cx, |this, cx| f(this, window, cx)).ok();
                             })
                         };
-                        menu.item(item("Close Tab", Box::new(move |this, window, cx| this.close_tab(ix, window, cx))))
-                            .item(item(
-                                "Close Other Tabs",
-                                Box::new(move |this, window, cx| this.close_other_tabs(ix, window, cx)),
-                            ))
-                            .separator()
-                            .item(item(
-                                "Move Tab to New Window",
-                                Box::new(move |this, window, cx| {
-                                    this.activate_tab(ix, window, cx);
-                                    this.move_tab_to_new_window(&MoveTabToNewWindow, window, cx);
-                                }),
-                            ))
+                        menu.item(item(
+                            "Close Tab",
+                            Box::new(move |this, window, cx| this.close_tab(g, ix, window, cx)),
+                        ))
+                        .item(item(
+                            "Close Other Tabs",
+                            Box::new(move |this, window, cx| this.close_other_tabs(doc_id, window, cx)),
+                        ))
+                        .separator()
+                        .item(item(
+                            "Move Tab to New Window",
+                            Box::new(move |this, window, cx| {
+                                this.activate(g, ix, window, cx);
+                                this.move_tab_to_new_window(&MoveTabToNewWindow, window, cx);
+                            }),
+                        ))
                     }
-                })
-        });
-        Some(
-            h_flex()
-                .id("tab-bar")
-                .w_full()
-                .flex_none()
-                .bg(bar_bg)
-                .border_b_1()
-                .border_color(border)
-                .overflow_x_scroll()
-                .children(tabs)
-                .into_any_element(),
-        )
+                });
+            tabs.push(tab);
+        }
+        let n_tabs = group.tabs.len();
+        h_flex()
+            .id(("tab-bar", g))
+            .w_full()
+            .flex_none()
+            .h(px(31.))
+            .bg(bar_bg)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .id(("tab-strip", g))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_x_scroll()
+                    .children(tabs)
+                    // Dropping on the empty end of the strip moves a tab to the
+                    // end of this group.
+                    .child(
+                        div()
+                            .id(("tab-strip-end", g))
+                            .flex_1()
+                            .h_full()
+                            .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(hover))
+                            .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                                this.move_tab((dragged.group, dragged.ix), (g, n_tabs), window, cx)
+                            })),
+                    ),
+            )
+            .child(self.render_view_controls(g, cx))
+            .into_any_element()
     }
 }

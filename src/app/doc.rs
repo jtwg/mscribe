@@ -1,0 +1,951 @@
+//! One document: its editor, preview, find, review, scroll sync and Vim
+//! state, rendered as a self-contained view. A window holds any number of
+//! them, in tabs and side-by-side groups.
+//!
+//! A document keeps a copy of the window's settings (its own Edit / Split /
+//! Read view and reading width, the rest shared), the sidebar folders (for
+//! images and where to save), and the fonts in use; the window updates them.
+//! It tells the window what concerns it through `DocEvent`s.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecorationCollection, Redo, Undo};
+use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_resizable, resizable_panel};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::{
+    AddFolder, DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
+    editor_language, find, review, scroll_sync,
+};
+use crate::disk::{self, DiskAction};
+use crate::fonts;
+use crate::library;
+use crate::links::{self, FileRisk, LinkTarget};
+use crate::settings::{Layout, ReadingWidth, Settings};
+use crate::vim::{Vim, history::History};
+use crate::watcher::Change;
+
+/// What a document tells its window.
+pub(super) enum DocEvent {
+    /// Its title, unsaved state or status changed: redraw, retitle.
+    Changed,
+    /// A file was opened in it, or it was saved to a new place: remember it,
+    /// watch it, and rescan the sidebar folder it's in.
+    FileChanged,
+    /// Open another file, from a link (with a heading to jump to).
+    Open { path: PathBuf, anchor: Option<String> },
+    /// Close this document's tab (it has already asked about unsaved
+    /// changes).
+    Close,
+    /// Its view (Edit, Split, Read) or reading width changed: the window
+    /// remembers it for new documents.
+    ViewChanged,
+}
+
+pub(super) struct DocView {
+    pub(super) file: Option<PathBuf>,
+    /// Whether the editor's text differs from the file on disk.
+    pub(super) dirty: bool,
+    /// The file's text as last loaded or saved; `None` when it isn't on disk
+    /// (a new document, or one deleted by another app).
+    pub(super) disk_text: Option<String>,
+    /// A change made by another app that needs a decision.
+    pub(super) disk_notice: Option<DiskNotice>,
+    pub(super) editor: Entity<EditorState>,
+    /// The rendered preview, kept in step with the editor.
+    pub(super) preview: Entity<TextViewState>,
+    pub(super) preview_scroll: ScrollHandle,
+    /// A heading to jump to once the file being opened has loaded.
+    pub(super) pending_anchor: Option<String>,
+    /// The open file isn't Markdown: shown in the editor only.
+    pub(super) plain_text: bool,
+    pub(super) vim: Vim,
+    /// Vim's cursor in Visual modes, where the editor's caret sits at the
+    /// selection edge instead.
+    pub(super) vim_head: usize,
+    pub(super) vim_message: Option<SharedString>,
+    pub(super) block_cursor: Option<RangeDecorationCollection>,
+    pub(super) block_cursor_at: Option<std::ops::Range<usize>>,
+    /// Undo history while Vim is on: one step per Vim change.
+    pub(super) vim_undo: History,
+    /// Find: the bar, the query and its matches in this document.
+    pub(super) find: find::FindState,
+    /// Split view's scroll sync.
+    pub(super) scroll_sync: scroll_sync::ScrollSync,
+    /// The review-changes panel, when open.
+    pub(super) review: Option<review::Review>,
+    /// A short message about this document for the status bar.
+    pub(super) status: Option<Status>,
+    /// The window's settings; `layout` and `width` are this document's own.
+    pub(super) settings: Settings,
+    /// The sidebar folders: images may come from them, and new documents
+    /// are saved in the first.
+    pub(super) folder_paths: Vec<PathBuf>,
+    /// The resolved fonts in use.
+    pub(super) reading_family: SharedString,
+    pub(super) mono_family: SharedString,
+    pub(super) focus_handle: FocusHandle,
+    pub(super) subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DocEvent> for DocView {}
+
+impl Focusable for DocView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// What a document needs from its window.
+#[derive(Clone)]
+pub(super) struct Shared {
+    pub settings: Settings,
+    pub folder_paths: Vec<PathBuf>,
+    pub reading_family: SharedString,
+    pub mono_family: SharedString,
+}
+
+impl DocView {
+    /// A new, empty document, in the window's default view.
+    pub(super) fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = shared.settings;
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("markdown")
+                .soft_wrap(settings.wrap_lines)
+                .line_number(settings.show_line_numbers)
+        });
+        let preview = cx.new(|cx| TextViewState::markdown("", cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    this.sync_text_changed();
+                    this.sync_preview(cx);
+                    this.update_dirty(window, cx);
+                }
+            }),
+            // Keyboard scrolling in the editor (paging, moving the cursor).
+            cx.observe_in(&editor, window, |this, _, window, cx| this.editor_maybe_scrolled(window, cx)),
+            // Mouse clicks and other editor-side moves: keep Vim's block
+            // cursor in step.
+            cx.observe(&editor, |this, _, cx| this.sync_vim_cursor(cx)),
+        ];
+        let mut this = Self {
+            file: None,
+            dirty: false,
+            disk_text: None,
+            disk_notice: None,
+            editor,
+            preview,
+            preview_scroll: ScrollHandle::new(),
+            pending_anchor: None,
+            plain_text: false,
+            vim: super::vim_adapter::new_vim(),
+            vim_head: 0,
+            vim_message: None,
+            block_cursor: None,
+            block_cursor_at: None,
+            vim_undo: History::default(),
+            find: find::FindState::default(),
+            scroll_sync: scroll_sync::ScrollSync::default(),
+            review: None,
+            status: None,
+            settings,
+            folder_paths: shared.folder_paths,
+            reading_family: shared.reading_family,
+            mono_family: shared.mono_family,
+            focus_handle: cx.focus_handle(),
+            subscriptions,
+        };
+        this.install_vim(window, cx);
+        this
+    }
+
+    /// The window's settings, folders or fonts changed. This document keeps
+    /// its own view and reading width.
+    pub(super) fn set_shared(&mut self, shared: Shared, window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.settings, shared.settings);
+        self.settings.layout = old.layout;
+        self.settings.width = old.width;
+        self.folder_paths = shared.folder_paths;
+        self.reading_family = shared.reading_family;
+        self.mono_family = shared.mono_family;
+        let (numbers, wrap) = (self.settings.show_line_numbers, self.settings.wrap_lines);
+        self.editor.update(cx, |e, cx| {
+            e.set_line_number(numbers, window, cx);
+            e.set_soft_wrap(wrap, window, cx);
+        });
+        if old.vim_enabled != self.settings.vim_enabled {
+            self.reset_vim(cx);
+        }
+        if old.remember_vim_history && !self.settings.remember_vim_history {
+            self.forget_vim_history();
+        }
+        cx.notify();
+    }
+
+    /// The document's title: its file name, or "Untitled".
+    pub(super) fn title(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+
+    /// Take the keyboard focus: the editor when it's on screen, otherwise
+    /// the document itself (in the Read view, say).
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor_shown = self.plain_text || self.settings.layout != Layout::Read;
+        if editor_shown && !self.is_blank() {
+            self.editor.update(cx, |e, cx| e.focus(window, cx));
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
+    /// An empty, unchanged document.
+    pub(super) fn is_blank(&self) -> bool {
+        self.file.is_none() && !self.dirty
+    }
+
+    /// Open `path` here, then go to `anchor` (a heading) if given.
+    pub(super) fn open(&mut self, path: PathBuf, anchor: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_anchor = anchor;
+        self.load_file(path, window, cx);
+    }
+
+    /// Ask about unsaved changes, then close this document's tab.
+    pub(super) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_discard(window, cx, |_, _, cx| cx.emit(DocEvent::Close));
+    }
+
+    /// Something changed on disk: if it's this document's file, act on it.
+    pub(super) fn on_disk_change(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file.clone() else { return };
+        let touched = match change {
+            Change::Everything => true,
+            Change::Paths(paths) => {
+                let canonical = std::fs::canonicalize(&file).ok();
+                paths.iter().any(|p| *p == file || Some(p) == canonical.as_ref())
+            }
+        };
+        if touched {
+            self.check_disk(window, cx);
+        }
+    }
+
+    /// A file or folder was moved or renamed: follow it if it's (or holds)
+    /// this document's file.
+    pub(super) fn path_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        if let Some(file) = self.file.clone()
+            && let Ok(rest) = file.strip_prefix(from)
+        {
+            self.file = Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+            cx.emit(DocEvent::FileChanged);
+            cx.emit(DocEvent::Changed);
+        }
+    }
+
+    /// Edit, Split or Read, for this document.
+    pub(super) fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.settings.layout = layout;
+        // Search what's now on screen: the source, the rendered text or both.
+        self.schedule_find_refresh(cx);
+        cx.emit(DocEvent::ViewChanged);
+        cx.notify();
+    }
+
+    pub(super) fn set_width(&mut self, width: ReadingWidth, cx: &mut Context<Self>) {
+        self.settings.width = width;
+        cx.emit(DocEvent::ViewChanged);
+        cx.notify();
+    }
+
+    pub(super) fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match library::read_text(&path) {
+            Ok(text) => {
+                // Markdown gets the preview; other text files open editor-only.
+                self.plain_text = !library::is_markdown(&path);
+                let language = editor_language(&path);
+                self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
+                self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+                // A new document starts in Normal mode; command history carries over.
+                let (ex, search) =
+                    (std::mem::take(&mut self.vim.ex_history), std::mem::take(&mut self.vim.search_history));
+                self.vim = Vim::default();
+                self.vim.ex_history = ex;
+                self.vim.search_history = search;
+                self.vim_head = 0;
+                self.vim_message = None;
+                self.vim_undo.clear();
+                self.apply_vim_mode(cx);
+                self.dirty = false;
+                self.disk_text = Some(self.editor.read(cx).value().to_string());
+                self.disk_notice = None;
+                self.status = None;
+                self.file = Some(path);
+                cx.emit(DocEvent::FileChanged);
+                cx.emit(DocEvent::Changed);
+                self.sync_preview(cx);
+                self.preview_scroll.set_offset(point(px(0.), px(0.)));
+                if let Some(anchor) = self.pending_anchor.take() {
+                    self.jump_to_anchor(&anchor, window, cx);
+                }
+            }
+            Err(why) => {
+                self.pending_anchor = None;
+                self.status = Some(Status::error(format!("Couldn't open {}: {why}", path.display())));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Recompute whether there are unsaved changes: the editor's text
+    /// differs from the file on disk (or a new document has any text).
+    pub(super) fn update_dirty(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        let dirty = match &self.disk_text {
+            Some(disk) => text.as_ref() != disk.as_str(),
+            None => self.file.is_some() || !text.is_empty(),
+        };
+        if dirty != self.dirty {
+            self.dirty = dirty;
+            cx.emit(DocEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Compare the open file with what's on disk now, and act on any change
+    /// another app made (also when a tab comes back to the front, since only
+    /// the active tab's file is watched).
+    pub(super) fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file.clone() else { return };
+        let on_disk = std::fs::read_to_string(&file).ok();
+        let editor = self.editor.read(cx).value().to_string();
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match disk::check(on_disk, self.disk_text.as_deref().unwrap_or(""), &editor) {
+            DiskAction::Ignore => {}
+            DiskAction::InSync => {
+                self.disk_text = Some(editor);
+                self.disk_notice = None;
+                self.update_dirty(window, cx);
+            }
+            DiskAction::Reload(text) => {
+                self.apply_disk_text(text, window, cx);
+                self.status =
+                    Some(Status::info(format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app")));
+            }
+            DiskAction::Conflict(text) => self.disk_notice = Some(DiskNotice::Changed(text)),
+            DiskAction::Deleted => {
+                self.disk_text = None;
+                self.disk_notice = Some(DiskNotice::Deleted);
+                self.update_dirty(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Replace the editor's text with the version on disk, changing only
+    /// what differs so the cursor and scroll position stay put.
+    fn apply_disk_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.editor.read(cx).value().to_string();
+        let cursor = disk::shift_position(self.editor.read(cx).cursor(), &old, &text);
+        self.vim_head = disk::shift_position(self.vim_head, &old, &text);
+        let (range, with) = crate::vim::diff_edit(&old, &text);
+        self.disk_text = Some(text);
+        self.disk_notice = None;
+        self.editor.update(cx, |e, cx| {
+            e.set_selected_range(range, cx);
+            e.replace(with, window, cx);
+            e.set_selected_range(cursor..cursor, cx);
+        });
+        self.sync_preview(cx);
+        self.update_dirty(window, cx);
+    }
+
+    pub(super) fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(DiskNotice::Changed(text)) = self.disk_notice.take() {
+            self.apply_disk_text(text, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Keep the editor's version; saving will overwrite the one on disk.
+    pub(super) fn keep_my_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(DiskNotice::Changed(text)) = self.disk_notice.take() {
+            self.disk_text = Some(text);
+        }
+        self.update_dirty(window, cx);
+        cx.notify();
+    }
+
+    /// Close the document (asking about unsaved changes) and show the welcome screen.
+    fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close(window, cx);
+    }
+
+    /// Close the document without asking, back to the welcome screen.
+    pub(super) fn clear_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file = None;
+        self.disk_text = None;
+        self.disk_notice = None;
+        self.plain_text = false;
+        self.hide_find(cx);
+        self.editor.update(cx, |e, cx| {
+            e.set_value("", window, cx);
+            e.set_highlighter("markdown", cx);
+        });
+        self.dirty = false;
+        self.sync_preview(cx);
+        cx.emit(DocEvent::FileChanged);
+        cx.emit(DocEvent::Changed);
+        cx.notify();
+    }
+
+    fn render_disk_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.disk_notice.as_ref()?;
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (message, primary, secondary): (String, Button, Button) = match notice {
+            DiskNotice::Changed(_) => (
+                format!("\u{201c}{name}\u{201d} was changed by another app, and you have unsaved edits."),
+                Button::new("disk-reload")
+                    .label("Reload from Disk")
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.reload_from_disk(window, cx))),
+                Button::new("disk-keep")
+                    .label("Keep My Version")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.keep_my_version(window, cx))),
+            ),
+            DiskNotice::Deleted => (
+                format!("\u{201c}{name}\u{201d} was deleted or moved by another app."),
+                Button::new("disk-recreate")
+                    .label("Save to Recreate")
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+                Button::new("disk-close")
+                    .label("Close Document")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.close_document(window, cx))),
+            ),
+        };
+        Some(
+            h_flex()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().warning)
+                .bg(cx.theme().warning.opacity(0.12))
+                .child(div().flex_1().text_sm().child(message))
+                // What did the other app change?
+                .when(matches!(notice, DiskNotice::Changed(_)), |d| {
+                    d.child(
+                        Button::new("disk-compare")
+                            .label("Compare")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| this.compare_disk_change(window, cx))),
+                    )
+                })
+                .child(secondary)
+                .child(primary)
+                .into_any_element(),
+        )
+    }
+
+    /// Send the editor's text to the preview.
+    pub(super) fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        self.preview.update(cx, |p, cx| p.set_text(&text, cx));
+        self.schedule_find_refresh(cx);
+    }
+
+    /// The folder links and images in the current document are relative to.
+    fn document_dir(&self) -> Option<PathBuf> {
+        self.file.as_ref().and_then(|f| f.parent()).map(Path::to_path_buf)
+    }
+
+    /// Follow a link clicked in the preview.
+    fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = links::resolve(href, self.document_dir().as_deref());
+        match target {
+            LinkTarget::Web(url) => cx.open_url(&url),
+            LinkTarget::OtherUrl { url, scheme } => {
+                let detail = format!(
+                    "{}\n\nThis link uses \u{201c}{scheme}:\u{201d}, which hands it to another app.",
+                    links::display_safe(&url)
+                );
+                self.confirm_link("Open this link in another app?", &detail, "Open Link", window, cx, move |_, cx| {
+                    cx.open_url(&url)
+                });
+            }
+            LinkTarget::Anchor(anchor) => self.jump_to_anchor(&anchor, window, cx),
+            LinkTarget::Markdown { path, anchor } => {
+                if self.file.as_ref() == Some(&path) {
+                    if let Some(anchor) = anchor {
+                        self.jump_to_anchor(&anchor, window, cx);
+                    }
+                } else {
+                    cx.emit(DocEvent::Open { path, anchor });
+                }
+            }
+            // The real file (after symlinks) is what gets opened or shown.
+            LinkTarget::Text(path) => cx.emit(DocEvent::Open { path, anchor: None }),
+            LinkTarget::File { resolved, risk: FileRisk::Safe, .. } => cx.open_with_system(&resolved),
+            LinkTarget::File { path, resolved, risk: FileRisk::Ask } => {
+                let name = Self::file_name_safe(&path);
+                let detail = format!("{}\n\nIt will open in its default app.", Self::target_text(&path, &resolved));
+                self.confirm_link(
+                    &format!("Open \u{201c}{name}\u{201d}?"),
+                    &detail,
+                    "Open",
+                    window,
+                    cx,
+                    move |this, cx| {
+                        // The dialog may have been open a while: the file could have
+                        // been swapped (for a symlink to something dangerous) since
+                        // the click. Open it only if it's still exactly what was shown.
+                        let (risk_now, resolved_now) = links::file_risk(&path);
+                        if risk_now == FileRisk::Ask && resolved_now == resolved {
+                            cx.open_with_system(&resolved);
+                        } else {
+                            this.status = Some(Status::error(format!(
+                                "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",
+                                path.display()
+                            )));
+                            cx.notify();
+                        }
+                    },
+                );
+            }
+            LinkTarget::File { path, resolved, risk } => {
+                // Never opened from a link. Finder lets the user look, and open
+                // it deliberately if they trust it.
+                let name = Self::file_name_safe(&path);
+                let (title, why) = if risk == FileRisk::Dangerous {
+                    (
+                        format!("\u{201c}{name}\u{201d} could run code"),
+                        "Apps, scripts, installers and folders aren't opened from links, because they could run code on your Mac.",
+                    )
+                } else {
+                    (
+                        format!("mscribe doesn't open \u{201c}{name}\u{201d} from links"),
+                        "Links only open images, PDFs, text and common document types.",
+                    )
+                };
+                let detail =
+                    format!("{}\n\n{why} You can show it in Finder instead.", Self::target_text(&path, &resolved));
+                self.confirm_link(&title, &detail, "Show in Finder", window, cx, move |_, cx| {
+                    cx.reveal_path(&resolved)
+                });
+            }
+            LinkTarget::Missing(path) => {
+                self.status = Some(Status::error(format!("Link target not found: {}", path.display())));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Ask before following a link, showing where it really goes; run
+    /// `action` only if the user picks `confirm`.
+    fn confirm_link(
+        &mut self,
+        message: &str,
+        detail: &str,
+        confirm: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let rx = window.prompt(PromptLevel::Warning, message, Some(detail), &[confirm, "Cancel"], cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(0) = rx.await {
+                this.update(cx, action).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A file's name, safe to show (hidden characters made visible).
+    fn file_name_safe(path: &Path) -> String {
+        links::display_safe(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// The path a link names and, if a symlink leads elsewhere, the real
+    /// file, safe to show.
+    fn target_text(path: &Path, resolved: &Path) -> String {
+        let shown = links::display_safe(&path.display().to_string());
+        if path == resolved {
+            shown
+        } else {
+            format!("{shown}\n\u{2192} which is really: {}", links::display_safe(&resolved.display().to_string()))
+        }
+    }
+
+    /// Scroll the preview to a heading and put the editor cursor on it.
+    pub(super) fn jump_to_anchor(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        let Some(offset) = links::find_heading(&text, anchor) else {
+            self.status = Some(Status::error(format!("No heading \u{201c}{anchor}\u{201d} in this document")));
+            cx.notify();
+            return;
+        };
+        let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+        let cursor = if self.settings.vim_enabled { offset } else { end };
+        self.vim_head = cursor;
+        self.editor.update(cx, |e, cx| {
+            e.set_selected_range(cursor..cursor, cx);
+            e.focus(window, cx);
+        });
+        self.status = None;
+        self.reveal_in_preview(offset..end, 20, cx);
+        cx.notify();
+    }
+
+    /// Scroll the preview to the text rendered from `source` (a range in the
+    /// Markdown). Reveal works on rendered-text positions, so convert first.
+    /// Just after a file opens the preview may still be parsing it, so retry
+    /// for a moment before giving up.
+    fn reveal_in_preview(&mut self, source: std::ops::Range<usize>, attempts: usize, cx: &mut Context<Self>) {
+        let revealed = self.preview.update(cx, |p, cx| match p.rendered_text().range_for_source(source.clone()) {
+            Some(range) => p.reveal_range(range, cx).is_ok(),
+            None => false,
+        });
+        if revealed || attempts == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            this.update(cx, |this, cx| this.reveal_in_preview(source, attempts - 1, cx)).ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(window, cx, |_, _, _| {});
+    }
+
+    /// The save panel for this untitled document closed with `path`. If a
+    /// file was opened into it meanwhile (the panel doesn't block the
+    /// window), it's no longer the document the panel was for: nothing is
+    /// saved (security review #6, #8). Each document is its own view, so the
+    /// save can't land in another tab's document.
+    pub(super) fn finish_save_as(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.file.is_some() {
+            self.status = Some(Status::error("Not saved: a file was opened in that tab while the save panel was open"));
+            cx.emit(DocEvent::Changed);
+            cx.notify();
+            return;
+        }
+        self.file = Some(path);
+        self.save_then(window, cx, then);
+    }
+
+    /// Save, asking for a location if the document has never been saved,
+    /// then run `then` if the save succeeded.
+    pub(super) fn save_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(path) = self.file.clone() else {
+            let dir = self
+                .folder_paths
+                .first()
+                .cloned()
+                .unwrap_or_else(|| crate::settings::app_dir().join("../../../Documents"));
+            let rx = cx.prompt_for_new_path(&dir, Some("Untitled.md"));
+            // The panel doesn't block the window; `this` is this document,
+            // whichever tab is in front when it closes.
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(path))) = rx.await else { return };
+                this.update_in(cx, |this, window, cx| this.finish_save_as(path, window, cx, then)).ok();
+            })
+            .detach();
+            return;
+        };
+        let text = self.editor.read(cx).value();
+        match crate::fsutil::write_atomic(&path, text.as_bytes()) {
+            Ok(()) => {
+                self.disk_text = Some(text.to_string());
+                self.disk_notice = None;
+                self.dirty = false;
+                self.status = None;
+                // Remembered, watched, and maybe new in a sidebar folder.
+                cx.emit(DocEvent::FileChanged);
+                cx.emit(DocEvent::Changed);
+                cx.notify();
+                then(self, window, cx);
+            }
+            Err(err) => {
+                self.status = Some(Status::error(format!("Couldn't save {}: {err}", path.display())));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Run `then` now if there are no unsaved changes; otherwise ask first
+    /// (Save / Don't Save / Cancel).
+    pub(super) fn confirm_discard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if !self.dirty {
+            then(self, window, cx);
+            return;
+        }
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into());
+        // Review Changes… needs a saved version to compare with.
+        let can_review = self.file.is_some() && self.disk_text.is_some();
+        let buttons: &[&str] = if can_review {
+            &["Save", "Review Changes\u{2026}", "Don't Save", "Cancel"]
+        } else {
+            &["Save", "Don't Save", "Cancel"]
+        };
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            &format!("Save changes to \u{201c}{name}\u{201d}?"),
+            Some("Your changes will be lost if you don't save them."),
+            buttons,
+            cx,
+        );
+        let labels: Vec<&'static str> = buttons.to_vec();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| match labels.get(answer).copied() {
+                Some("Save") => this.save_then(window, cx, then),
+                Some("Don't Save") => {
+                    this.dirty = false;
+                    cx.emit(DocEvent::Changed);
+                    then(this, window, cx);
+                }
+                Some(l) if l.starts_with("Review") => this.review_before_save(Box::new(then), window, cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let base = self.document_dir();
+        let tooltip_base = base.clone();
+        // Images may come only from the document's folder and the sidebar folders.
+        let image_roots: Vec<PathBuf> = base.iter().cloned().chain(self.folder_paths.iter().cloned()).collect();
+        let scroll = self.preview_scroll.clone();
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(Overflow::Scroll);
+        let muted = cx.theme().muted_foreground;
+
+        let size = self.settings.text_size;
+        let column = div()
+            .w_full()
+            .mx_auto()
+            .px_10()
+            .py_8()
+            .when_some(self.settings.width.max(size), |d, w| d.max_w(w))
+            .font_family(self.reading_family.clone())
+            .text_size(px(size))
+            .line_height(relative(self.settings.reading_line_height))
+            .child(
+                TextView::new(&self.preview)
+                    .style(
+                        TextViewStyle::default()
+                            .table(table)
+                            // Headings scale with the text size.
+                            .heading_font_size(move |level, _| px(size * fonts::heading_scale(level))),
+                    )
+                    .selectable(true)
+                    .on_link_click(move |href, _, window, cx| {
+                        let href = href.to_string();
+                        view.update(cx, |this, cx| this.follow_link(&href, window, cx)).ok();
+                    })
+                    .link_tooltip(move |href, window, cx| {
+                        Tooltip::new(links::describe(href, tooltip_base.as_deref())).build(window, cx)
+                    })
+                    .image_source(move |uri| match links::image_decision(uri.as_ref(), base.as_deref(), &image_roots) {
+                        links::ImageDecision::Local(path) => ImageSource::from(path),
+                        links::ImageDecision::Data => ImageSource::from(uri.clone()),
+                        // Web images and anything outside the allowed folders
+                        // show nothing, whatever GPUI could fetch.
+                        links::ImageDecision::Blocked => {
+                            ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked"))
+                        }
+                    })
+                    .on_reveal(move |bounds, window, _| {
+                        // Bring the heading near the top of the preview.
+                        let top = scroll.bounds().top();
+                        let mut offset = scroll.offset();
+                        offset.y -= bounds.top() - top - px(24.);
+                        offset.y = offset.y.min(px(0.)).max(-scroll.max_offset().y);
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    })
+                    .table_actions(move |table: &TableData, _, _| {
+                        let table = table.clone();
+                        let info = format!(
+                            "{} columns · {} rows · scroll sideways if cut off",
+                            table.headers.len(),
+                            table.rows.len()
+                        );
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_xs().text_color(muted).child(info))
+                            .child(
+                                Button::new("pop-out")
+                                    .label("Open in Window ↗")
+                                    .xsmall()
+                                    .outline()
+                                    .on_click(move |_, _, cx| crate::table_window::open(table.clone(), cx)),
+                            )
+                    }),
+            );
+
+        div()
+            .id("preview-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .on_scroll(cx.listener(|this, _, window, cx| this.scrolled(scroll_sync::Leader::Preview, window, cx)))
+            .child(column)
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("No document open"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Pick a file in the sidebar, open one with ⌘O, or add a folder with ⇧⌘O."),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("welcome-add")
+                            .label("Add Folder…")
+                            .primary()
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)),
+                    )
+                    .child(
+                        Button::new("welcome-open")
+                            .label("Open File…")
+                            .outline()
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFile), cx)),
+                    ),
+            )
+    }
+}
+
+impl Render for DocView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // While Vim is on, ⌘Z / Edit → Undo use Vim's history so the two never disagree.
+        let editor = div()
+            .size_full()
+            // The pane being scrolled or typed in leads scroll sync.
+            .on_scroll(cx.listener(|this, _, window, cx| this.scrolled(scroll_sync::Leader::Editor, window, cx)))
+            .on_key_down(cx.listener(|this, _, window, cx| this.scrolled(scroll_sync::Leader::Editor, window, cx)))
+            .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                if this.vim_owns_undo() {
+                    cx.stop_propagation();
+                    this.vim_undo_redo(true, 1, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+                if this.vim_owns_undo() {
+                    cx.stop_propagation();
+                    this.vim_undo_redo(false, 1, window, cx);
+                }
+            }))
+            .child(
+                Editor::new(&self.editor)
+                    .h_full()
+                    .bordered(false)
+                    .font_family(self.mono_family.clone())
+                    // Code reads best a little smaller than prose.
+                    .text_size(px(self.settings.text_size * 0.875))
+                    .line_height(relative(self.settings.editor_line_height)),
+            );
+        let body: AnyElement = if self.is_blank() {
+            self.render_welcome(cx).into_any_element()
+        } else if self.plain_text {
+            // Other text files have no preview.
+            editor.into_any_element()
+        } else {
+            match self.settings.layout {
+                Layout::Edit => editor.into_any_element(),
+                Layout::Read => self.render_preview(cx).into_any_element(),
+                Layout::Split => h_resizable("split")
+                    .child(resizable_panel().child(editor))
+                    .child(resizable_panel().child(self.render_preview(cx)))
+                    .into_any_element(),
+            }
+        };
+        let find_bar = self.render_find_bar(cx);
+        let disk_notice = self.render_disk_notice(cx);
+        let review = self.render_review(cx);
+
+        v_flex()
+            .id("doc")
+            .relative()
+            .size_full()
+            .key_context("MscribeDocument")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_and_replace))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::use_selection_for_find))
+            .on_action(cx.listener(Self::compare_with_saved))
+            .on_action(cx.listener(|this, _: &ShowEdit, _, cx| this.set_layout(Layout::Edit, cx)))
+            .on_action(cx.listener(|this, _: &ShowSplit, _, cx| this.set_layout(Layout::Split, cx)))
+            .on_action(cx.listener(|this, _: &ShowRead, _, cx| this.set_layout(Layout::Read, cx)))
+            .on_action(cx.listener(|this, _: &WidthReadable, _, cx| this.set_width(ReadingWidth::Readable, cx)))
+            .on_action(cx.listener(|this, _: &WidthWide, _, cx| this.set_width(ReadingWidth::Wide, cx)))
+            .on_action(cx.listener(|this, _: &WidthFull, _, cx| this.set_width(ReadingWidth::Full, cx)))
+            .children(disk_notice)
+            .children(find_bar)
+            .child(div().flex_1().min_h_0().child(body))
+            // Over the document.
+            .children(review)
+    }
+}

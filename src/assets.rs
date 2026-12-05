@@ -6,7 +6,21 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Files, Regex, WholeWord, X]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        Columns2,
+        Files,
+        FoldHorizontal,
+        MoveHorizontal,
+        Regex,
+        SquarePen,
+        SquareSplitHorizontal,
+        UnfoldHorizontal,
+        WholeWord,
+        X
+    ]
+);
 
 pub struct AppAssets;
 
@@ -38,6 +52,13 @@ mod tests {
     fn icons_load() {
         for icon in [
             IconName::Files,
+            IconName::Columns2,
+            IconName::SquarePen,
+            IconName::BookOpen,
+            IconName::FoldHorizontal,
+            IconName::UnfoldHorizontal,
+            IconName::MoveHorizontal,
+            IconName::SquareSplitHorizontal,
             IconName::ChevronRight,
             IconName::Regex,
             IconName::WholeWord,

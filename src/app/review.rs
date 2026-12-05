@@ -19,13 +19,14 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{DiskNotice, MainWindow};
+use super::DiskNotice;
+use super::doc::DocView;
 use crate::diff::{self, Line, Row};
 
 actions!(mscribe, [CompareWithSaved]);
 
 /// What to do after the review, from the save prompt.
-pub(super) type Then = Box<dyn FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>;
+pub(super) type Then = Box<dyn FnOnce(&mut DocView, &mut Window, &mut Context<DocView>)>;
 
 pub(super) enum ReviewKind {
     /// From the save prompt; holds what the prompt was for (close, quit…).
@@ -50,7 +51,18 @@ impl Review {
     }
 }
 
-impl MainWindow {
+impl DocView {
+    /// Cancel a save prompt's review, as Cancel would (the user moved to
+    /// another document).
+    pub(super) fn cancel_save_review(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.review.as_ref().map(Review::kind), Some(ReviewKind::BeforeSave(_))) {
+            self.review = None;
+            cx.notify();
+        }
+    }
+}
+
+impl DocView {
     fn open_review(
         &mut self,
         kind: ReviewKind,

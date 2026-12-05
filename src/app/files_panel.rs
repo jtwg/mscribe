@@ -80,10 +80,11 @@ impl MainWindow {
             self.refresh_menus(cx);
         }
         self.files_search.active = true;
-        let selected = if self.editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
-            self.editor.read(cx).selected_text().to_string()
+        let doc = self.doc().read(cx);
+        let selected = if doc.editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            doc.editor.read(cx).selected_text().to_string()
         } else {
-            self.preview.read(cx).selected_text()
+            doc.preview.read(cx).selected_text()
         };
         let selected = selected.trim().to_string();
         let input = self.files_search_input(window, cx);
@@ -243,8 +244,9 @@ impl MainWindow {
         // Like a sidebar click: the tab already showing it, else this tab, or
         // a new tab if this one has unsaved changes.
         self.open_path(path.clone(), window, cx);
-        if self.file.as_ref() == Some(&path) {
-            self.find_at(query, options, source, window, cx);
+        let doc = self.doc().clone();
+        if doc.read(cx).file.as_ref() == Some(&path) {
+            doc.update(cx, |d, cx| d.find_at(query, options, source, window, cx));
         }
         cx.notify();
     }

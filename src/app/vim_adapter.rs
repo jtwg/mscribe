@@ -9,7 +9,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::*;
 
-use super::{MainWindow, Save};
+use super::Save;
+use super::doc::{DocEvent, DocView};
 use crate::settings::app_dir;
 use crate::vim::{self, Command, Ctx, Key, Mode, Vim, history};
 
@@ -84,6 +85,11 @@ fn save_history(vim: &Vim, remember: bool) {
     }
 }
 
+/// Delete the saved `:` and `/` history (Remember Vim History turned off).
+pub(super) fn forget_saved_history() {
+    let _ = std::fs::remove_file(history_path());
+}
+
 /// A fresh engine that keeps the saved command history.
 pub(super) fn new_vim() -> Vim {
     let mut vim = Vim::default();
@@ -91,7 +97,7 @@ pub(super) fn new_vim() -> Vim {
     vim
 }
 
-impl MainWindow {
+impl DocView {
     pub(super) fn install_vim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
@@ -109,42 +115,20 @@ impl MainWindow {
         self.apply_vim_mode(cx);
     }
 
-    /// Turn Vim on or off.
-    pub(crate) fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.settings.vim_enabled = enabled;
-        self.save_settings(cx);
-        self.reset_vim(cx);
-    }
-
     /// Start Vim afresh after it was turned on or off.
     pub(super) fn reset_vim(&mut self, cx: &mut Context<Self>) {
         self.vim = new_vim();
         self.vim_message = None;
         self.vim_undo.clear();
         self.apply_vim_mode(cx);
-        self.refresh_menus(cx);
         cx.notify();
     }
 
-    /// Turn remembering `:` and `/` history on or off. Off forgets it at
-    /// once: in memory and on disk.
-    pub(crate) fn set_remember_vim_history(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.remember_vim_history = on;
-        self.save_settings(cx);
-        if !on {
-            self.forget_vim_history();
-        }
-        save_history(&self.vim, on);
-        self.refresh_menus(cx);
-        cx.notify();
-    }
-
-    /// Forget `:` and `/` history in memory: this tab's and every parked
-    /// tab's (security review: each tab has its own Vim).
+    /// Forget `:` and `/` history in memory (each document has its own
+    /// Vim; the window does this for all of them).
     pub(super) fn forget_vim_history(&mut self) {
         self.vim.ex_history.clear();
         self.vim.search_history.clear();
-        self.forget_parked_vim_history();
     }
 
     /// Returns true if Vim consumed the keystroke.
@@ -206,19 +190,19 @@ impl MainWindow {
             Command::Undo(n) => self.vim_undo_redo(true, n, window, cx),
             Command::Redo(n) => self.vim_undo_redo(false, n, window, cx),
             Command::Save => self.save(&Save, window, cx),
-            // As in Vim, :q and friends close the one document (the tab; the
-            // window with its last tab), never other tabs' unsaved changes.
-            Command::SaveQuit => self.save_then(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
-            Command::Quit => self.confirm_discard(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
+            // As in Vim, :q and friends close the one document (its tab;
+            // the window with its last tab), never other tabs' changes.
+            Command::SaveQuit => self.save_then(window, cx, |_, _, cx| cx.emit(DocEvent::Close)),
+            Command::Quit => self.request_close(window, cx),
+            Command::ForceQuit => {
+                self.dirty = false;
+                cx.emit(DocEvent::Close);
+            }
             Command::FileInfo => {
                 let name = self.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
                 let (line, col, lines) = self.cursor_line_col(cx);
                 let message = vim::file_info(name.as_deref(), self.dirty, line, col, lines);
                 self.vim_message = Some(crate::links::display_safe(&message).into());
-            }
-            Command::ForceQuit => {
-                self.dirty = false;
-                self.remove_active_tab(window, cx);
             }
         }
     }
