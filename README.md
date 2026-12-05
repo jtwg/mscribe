@@ -83,6 +83,50 @@ folder, so the pinned Rust version is used. Run `cargo fmt` before committing;
 `vendor/gpui-base` is a lightly patched copy of one GPUI Kit crate, which Split
 view's scroll sync needs; `vendor/README.md` explains the change.
 
+## Vim mode
+
+Vim mode is off by default. Turn it on in **Settings → Editor**. It's a Vim
+built into mscribe, not a connection to an installed Vim or Neovim, and it covers
+the everyday commands rather than all of Vim.
+
+**In the editor:**
+
+- **Modes:** Normal, Insert, Visual and Visual Line, with counts (`3dw`, `5j`).
+- **Motions:** `h j k l`, `w b e` and `W B E`, `0 ^ $`, `gg G`, `{ }`, `%`,
+  `f F t T` with `;` and `,`, and searching with `/ ? n N * #`.
+- **Operators:** `d c y > <` with motions and text objects, plus `dd cc yy`,
+  `x X s S D C Y r J ~ p P`, and `o O i a I A` to start typing.
+- **Text objects:** words (`iw aw iW aW`), quotes (`i" a" i' a' ` and backticks)
+  and brackets (`i( a( ib i[ i{ iB i<` and their `a` forms).
+- **Commands:** `:w`, `:q`, `:q!`, `:wq` / `:x`, `:noh`, `:12` or `:$` (go to a
+  line), and `:s/…/…/` with Vim-style patterns and flags, over a range (`%`, `12,20`,
+  `.,$`, `'<,'>`, with `+N` / `-N`). `:` and `/` keep a history (↑ ↓), remembered
+  between launches unless you turn that off in Settings.
+- **Undo:** `u`, Ctrl-R and ⌘Z undo whole Vim changes.
+- **Paging:** Ctrl-D, Ctrl-U, Ctrl-F and Ctrl-B, in Normal and Visual mode.
+- **Ctrl-G** shows the file, its line count and your position.
+- **Windows:** Ctrl-W `h` / `l` / `w` move between the sides of a split window, and
+  Ctrl-W `v` splits it. `:q` closes the document's tab.
+
+**In the preview** (the Read view, or the preview side of Split view), Vim keys
+read rather than edit, as in `less`: `j k` and Ctrl-E / Ctrl-Y scroll a line,
+Ctrl-D / Ctrl-U half a page, Ctrl-F / Ctrl-B or Space a page, `gg G` go to the
+top and bottom, `/` opens the find bar and `n N` step through matches. `i` switches
+to the Edit view, typing where you were reading. Nothing else changes the text.
+The status bar shows **READ**.
+
+**Not included:**
+
+- `.` (repeat), macros (`q`, `@`), marks (`m`, `` ` ``, `'`) and named registers
+  (`"a`). Yanks and deletes share one register, separate from the system
+  clipboard (use ⌘C and ⌘V for that).
+- Visual Block mode: Ctrl-V selects whole lines, like `V`.
+- `gj` / `gk` by wrapped line: `j` and `k` move by line in the file.
+- Most other `:` commands: no `:e`, `:set`, `:split`, `:g`, `:normal`, `:d` or `:m`
+  on ranges, and no `:help`.
+- Insert-mode commands such as Ctrl-W, Ctrl-R and Ctrl-O.
+- A `.vimrc`, key remapping and plugins.
+
 ## Themes
 
 mscribe can take its colors from a macOS Terminal theme. In **Settings → Appearance**,

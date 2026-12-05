@@ -83,6 +83,8 @@ pub(super) struct DocView {
     pub(super) scroll_sync: scroll_sync::ScrollSync,
     /// The review-changes panel, when open.
     pub(super) review: Option<review::Review>,
+    /// Vim's reading keys in the preview: a half-typed command.
+    pub(super) reader: super::reader::Reader,
     /// A short message about this document for the status bar.
     pub(super) status: Option<Status>,
     /// The window's settings; `layout` and `width` are this document's own.
@@ -158,6 +160,7 @@ impl DocView {
             find: find::FindState::default(),
             scroll_sync: scroll_sync::ScrollSync::default(),
             review: None,
+            reader: Default::default(),
             status: None,
             settings,
             folder_paths: shared.folder_paths,

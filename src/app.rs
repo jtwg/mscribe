@@ -4,6 +4,7 @@ mod doc;
 mod files_panel;
 mod find;
 mod menus;
+mod reader;
 mod review;
 mod scroll_sync;
 mod sidebar;

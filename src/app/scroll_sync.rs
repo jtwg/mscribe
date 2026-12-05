@@ -186,6 +186,15 @@ impl DocView {
         (!blocks.is_empty()).then_some(blocks)
     }
 
+    /// Where in the source the text at the top of the preview comes from:
+    /// the start of that line.
+    pub(super) fn preview_top_source_offset(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let blocks = self.preview_blocks(cx)?;
+        let line = line_at(&blocks, f32::from(self.preview_scroll.bounds().top()))?.floor() as usize;
+        let (_, starts) = self.scroll_sync.line_starts.as_ref()?;
+        starts.get(line).copied().or_else(|| starts.last().copied())
+    }
+
     /// The source line (with a fraction) at the top of the editor.
     fn editor_top_line(&self, cx: &App) -> Option<f32> {
         let e = self.editor.read(cx);

@@ -264,3 +264,36 @@ fn moving_between_sides(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(front(&view, cx), left);
 }
+
+/// Vim's reading keys in the Read view: `i` goes to the Edit view, typing;
+/// `:` reaches Vim's command line; and other keys never change text.
+#[gpui_kit::test]
+fn vim_reading_keys(cx: &mut TestAppContext) {
+    use crate::vim::{Key, Mode};
+    let dir = temp_dir("reading");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "# Title\n\nSome text.\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    let doc = front(&view, cx);
+    doc.update(cx, |d, cx| d.set_layout(Layout::Read, cx));
+    cx.run_until_parked();
+    doc.read_with(cx, |d, _| assert_eq!(d.vim_status().unwrap().mode.as_ref(), "READ"));
+
+    doc.update_in(cx, |d, window, cx| {
+        for key in [Key::Char('d'), Key::Char('d'), Key::Char('x'), Key::Char('p'), Key::Char('3'), Key::Char('j')] {
+            d.reader_key(key, window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "# Title\n\nSome text.\n", "nothing changed");
+        assert!(!d.dirty);
+        d.reader_key(Key::Char(':'), window, cx);
+        assert!(d.vim.command_line().is_some(), ": opens Vim's command line");
+        d.reader_key(Key::Esc, window, cx);
+        d.reader_key(Key::Char('i'), window, cx);
+        assert_eq!(d.settings.layout, Layout::Edit, "i goes to the Edit view");
+        assert_eq!(d.vim.mode, Mode::Insert, "ready to type");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

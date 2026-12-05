@@ -139,7 +139,7 @@ impl DocView {
 
     /// Go to the next or previous match. Works with the bar closed too,
     /// for the last search, as Find Next does in other Mac apps.
-    fn find_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn find_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_document() || self.find.query.is_empty() {
             return;
         }
@@ -150,6 +150,11 @@ impl DocView {
         self.paint_matches(cx);
         self.go_to_current(cx);
         cx.notify();
+    }
+
+    /// Whether the find bar's field has the keyboard.
+    pub(super) fn find_bar_focused(&self, window: &Window, cx: &App) -> bool {
+        self.find.bar.as_ref().is_some_and(|b| b.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// Use Selection for Find (⌘E): the selection becomes the query, for

@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::Save;
 use super::doc::{DocEvent, DocView};
-use crate::settings::app_dir;
+use crate::settings::{Layout, app_dir};
 use crate::vim::{self, Command, Ctx, Key, Mode, Vim, history};
 
 /// Translate a GPUI keystroke for Vim. `None` = not a Vim key (e.g. ⌘S),
@@ -136,12 +136,19 @@ impl DocView {
         if !self.settings.vim_enabled || self.file.is_none() && !self.dirty {
             return false;
         }
-        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
-        if !focused {
-            return false;
-        }
         let Some(key) = vim_key(ks) else { return false };
+        if self.editor.read(cx).focus_handle(cx).is_focused(window) {
+            return self.vim_engine_key(key, window, cx);
+        }
+        // In the preview: Vim's reading keys.
+        if self.reading_keys_active(window, cx) {
+            return self.reader_key(key, window, cx);
+        }
+        false
+    }
 
+    /// Run a key through the Vim engine, on the editor's text.
+    pub(super) fn vim_engine_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.read(cx);
         let text = editor.value();
         let cursor = match self.vim.mode {
@@ -310,11 +317,15 @@ impl DocView {
         if !self.settings.vim_enabled {
             return None;
         }
-        let mode = self.vim.mode.label().into();
+        // In the Read view, the reading keys.
+        let reading = self.preview_shown() && self.settings.layout == Layout::Read;
+        let mode = if reading { "READ".into() } else { self.vim.mode.label().into() };
         if let Some((before, after)) = self.vim.command_line_parts() {
             return Some(VimStatus { mode, text: before.into(), command_line_after: Some(after.into()) });
         }
-        let text = self.vim_message.as_ref().map(|m| m.to_string()).unwrap_or_else(|| self.vim.pending_keys());
+        let pending =
+            if reading && self.vim.pending_keys().is_empty() { self.reader.pending() } else { self.vim.pending_keys() };
+        let text = self.vim_message.as_ref().map(|m| m.to_string()).unwrap_or(pending);
         Some(VimStatus { mode, text: text.into(), command_line_after: None })
     }
 }
