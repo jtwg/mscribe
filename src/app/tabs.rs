@@ -180,11 +180,29 @@ impl MainWindow {
         })
     }
 
+    /// Forget Vim history in the parked tabs.
+    pub(super) fn forget_parked_vim_history(&mut self) {
+        for doc in self.tabs.iter_mut().flatten() {
+            doc.vim.ex_history.clear();
+            doc.vim.search_history.clear();
+        }
+    }
+
+    /// Leaving the active tab cancels a save prompt's review there, like
+    /// Cancel, so its pending action (closing, quitting…) can't run later
+    /// from a tab the user has moved away from (security review).
+    fn leave_tab(&mut self) {
+        if matches!(self.review.as_ref().map(review::Review::kind), Some(review::ReviewKind::BeforeSave(_))) {
+            self.review = None;
+        }
+    }
+
     /// Make tab `ix` the active one.
     pub(super) fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix == self.active_tab || ix >= self.tabs.len() {
             return;
         }
+        self.leave_tab();
         let Some(doc) = self.tabs[ix].take() else { return };
         let previous = self.swap_doc(doc);
         self.tabs[self.active_tab] = Some(previous);
@@ -221,7 +239,8 @@ impl MainWindow {
         self.open_blank_tab(window, cx);
     }
 
-    fn open_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_tab();
         let doc = self.empty_doc(window, cx);
         let previous = self.swap_doc(doc);
         self.tabs[self.active_tab] = Some(previous);
@@ -262,7 +281,7 @@ impl MainWindow {
     }
 
     /// Drop the active tab without asking.
-    fn remove_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() <= 1 {
             window.remove_window();
             return;
@@ -314,21 +333,28 @@ impl MainWindow {
         }
         let file = self.file.clone();
         let text = self.dirty.then(|| self.editor.read(cx).value().to_string());
-        // Hand over without asking: nothing is lost.
+        // Open the new window and hand over unsaved text first; only then
+        // let go of the tab (security review: never drop it on a failure).
+        let Some((handle, view)) = super::windows::open_window(file, false, cx) else {
+            self.status = Some(super::Status::error("Couldn't open a new window; the tab stays here"));
+            cx.notify();
+            return;
+        };
+        if let Some(text) = text {
+            let handed_over = handle
+                .update(cx, |_, new_window, cx| {
+                    view.update(cx, |this, cx| this.take_unsaved_text(text, new_window, cx))
+                })
+                .is_ok_and(|r| r.is_ok());
+            if !handed_over {
+                let _ = handle.update(cx, |_, w, _| w.remove_window());
+                self.status = Some(super::Status::error("Couldn't move the unsaved changes; the tab stays here"));
+                cx.notify();
+                return;
+            }
+        }
         self.dirty = false;
         self.remove_active_tab(window, cx);
-        cx.defer(move |cx| {
-            let opened = super::windows::open_window(file, false, cx);
-            if let Some(text) = text
-                && let Some((handle, view)) = opened
-            {
-                handle
-                    .update(cx, |_, window, cx| {
-                        view.update(cx, |this, cx| this.take_unsaved_text(text, window, cx)).ok();
-                    })
-                    .ok();
-            }
-        });
     }
 
     /// Unsaved text handed over from another window.

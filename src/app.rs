@@ -6,6 +6,8 @@ mod menus;
 mod review;
 mod scroll_sync;
 mod sidebar;
+#[cfg(test)]
+mod tab_tests;
 mod tabs;
 mod vim_adapter;
 mod windows;

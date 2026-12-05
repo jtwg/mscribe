@@ -132,12 +132,19 @@ impl MainWindow {
         self.settings.remember_vim_history = on;
         self.save_settings(cx);
         if !on {
-            self.vim.ex_history.clear();
-            self.vim.search_history.clear();
+            self.forget_vim_history();
         }
         save_history(&self.vim, on);
         self.refresh_menus(cx);
         cx.notify();
+    }
+
+    /// Forget `:` and `/` history in memory: this tab's and every parked
+    /// tab's (security review: each tab has its own Vim).
+    pub(super) fn forget_vim_history(&mut self) {
+        self.vim.ex_history.clear();
+        self.vim.search_history.clear();
+        self.forget_parked_vim_history();
     }
 
     /// Returns true if Vim consumed the keystroke.
@@ -185,22 +192,29 @@ impl MainWindow {
             self.vim_head = c;
             self.editor.update(cx, |e, cx| e.set_selected_range(c..c, cx));
         }
-        match out.command {
-            Some(Command::Undo(n)) => self.vim_undo_redo(true, n, window, cx),
-            Some(Command::Redo(n)) => self.vim_undo_redo(false, n, window, cx),
-            Some(Command::Save) => self.save(&Save, window, cx),
-            // As in Vim, :q and friends close this window, not the app.
-            Some(Command::SaveQuit) => self.save_then(window, cx, |_, window, _| window.remove_window()),
-            Some(Command::Quit) => self.confirm_discard(window, cx, |_, window, _| window.remove_window()),
-            Some(Command::ForceQuit) => {
-                self.dirty = false;
-                window.remove_window();
-            }
-            None => {}
+        if let Some(command) = out.command {
+            self.run_vim_command(command, window, cx);
         }
         self.apply_vim_mode(cx);
         cx.notify();
         true
+    }
+
+    /// Carry out a command from Vim (undo, :w, :q…).
+    pub(super) fn run_vim_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Undo(n) => self.vim_undo_redo(true, n, window, cx),
+            Command::Redo(n) => self.vim_undo_redo(false, n, window, cx),
+            Command::Save => self.save(&Save, window, cx),
+            // As in Vim, :q and friends close the one document (the tab; the
+            // window with its last tab), never other tabs' unsaved changes.
+            Command::SaveQuit => self.save_then(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
+            Command::Quit => self.confirm_discard(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
+            Command::ForceQuit => {
+                self.dirty = false;
+                self.remove_active_tab(window, cx);
+            }
+        }
     }
 
     /// Whether undo should go through Vim's history (Vim on, a document open).

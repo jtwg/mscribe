@@ -44,6 +44,12 @@ pub(super) struct Review {
     focus: FocusHandle,
 }
 
+impl Review {
+    pub(super) fn kind(&self) -> &ReviewKind {
+        &self.kind
+    }
+}
+
 impl MainWindow {
     fn open_review(
         &mut self,

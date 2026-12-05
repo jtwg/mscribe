@@ -109,6 +109,10 @@ impl Default for Settings {
 
 /// `~/Library/Application Support/mscribe`.
 pub fn app_dir() -> PathBuf {
+    // Tests never touch the real settings, themes or history.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("mscribe-tests-{}", std::process::id()));
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
     home.join("Library/Application Support/mscribe")
 }

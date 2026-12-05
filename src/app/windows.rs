@@ -150,6 +150,10 @@ impl MainWindow {
             self.refresh_watches();
         }
 
+        // History turned off elsewhere: forget it here too, in every tab.
+        if old.remember_vim_history && !new.remember_vim_history {
+            self.forget_vim_history();
+        }
         let theme_changed = new.theme != old.theme || new.raise_contrast != old.raise_contrast;
         let vim_changed = new.vim_enabled != old.vim_enabled;
         self.settings = new;
