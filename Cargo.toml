@@ -25,6 +25,7 @@ regex = "1.13.2"
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+similar = { version = "2.7", features = ["inline"] }
 trash = { version = "5", default-features = false }
 tree-sitter = "0.26"
 tree-sitter-c-sharp = "0.23.5"

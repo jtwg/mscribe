@@ -3,6 +3,7 @@
 mod files_panel;
 mod find;
 mod menus;
+mod review;
 mod scroll_sync;
 mod sidebar;
 mod vim_adapter;
@@ -128,6 +129,8 @@ pub struct MainWindow {
     scroll_sync: scroll_sync::ScrollSync,
     /// Find in Files, the sidebar's Search mode.
     files_search: files_panel::FilesSearch,
+    /// The review-changes panel, when open.
+    review: Option<review::Review>,
     /// A sidebar row being renamed in place.
     rename: Option<sidebar::Rename>,
     /// This window's own handle, for menus built outside a render.
@@ -196,6 +199,7 @@ impl MainWindow {
             find: find::FindState::default(),
             scroll_sync: scroll_sync::ScrollSync::default(),
             files_search: files_panel::FilesSearch::default(),
+            review: None,
             rename: None,
             weak_self: cx.entity().downgrade(),
             installed_fonts: fonts::installed_families(cx),
@@ -578,6 +582,16 @@ impl MainWindow {
                 .border_color(cx.theme().warning)
                 .bg(cx.theme().warning.opacity(0.12))
                 .child(div().flex_1().text_sm().child(message))
+                // What did the other app change?
+                .when(matches!(notice, DiskNotice::Changed(_)), |d| {
+                    d.child(
+                        Button::new("disk-compare")
+                            .label("Compare")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| this.compare_disk_change(window, cx))),
+                    )
+                })
                 .child(secondary)
                 .child(primary),
         )
@@ -827,22 +841,31 @@ impl MainWindow {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Untitled".into());
+        // Review Changes… needs a saved version to compare with.
+        let can_review = self.file.is_some() && self.disk_text.is_some();
+        let buttons: &[&str] = if can_review {
+            &["Save", "Review Changes\u{2026}", "Don't Save", "Cancel"]
+        } else {
+            &["Save", "Don't Save", "Cancel"]
+        };
         let rx = window.prompt(
             PromptLevel::Warning,
             &format!("Save changes to \u{201c}{name}\u{201d}?"),
             Some("Your changes will be lost if you don't save them."),
-            &["Save", "Don't Save", "Cancel"],
+            buttons,
             cx,
         );
+        let labels: Vec<&'static str> = buttons.to_vec();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(answer) = rx.await else { return };
-            this.update_in(cx, |this, window, cx| match answer {
-                0 => this.save_then(window, cx, then),
-                1 => {
+            this.update_in(cx, |this, window, cx| match labels.get(answer).copied() {
+                Some("Save") => this.save_then(window, cx, then),
+                Some("Don't Save") => {
                     this.dirty = false;
                     window.set_window_edited(false);
                     then(this, window, cx);
                 }
+                Some(l) if l.starts_with("Review") => this.review_before_save(Box::new(then), window, cx),
                 _ => {}
             })
             .ok();
@@ -1296,8 +1319,10 @@ impl Render for MainWindow {
             }
         });
 
+        let review = self.render_review(cx);
         v_flex()
             .id("main")
+            .relative()
             .key_context("MscribeWindow")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::add_folder))
@@ -1307,6 +1332,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::find_in_files))
+            .on_action(cx.listener(Self::compare_with_saved))
             .on_action(cx.listener(Self::find_and_replace))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
@@ -1420,6 +1446,8 @@ impl Render for MainWindow {
                     }))
                     .children(theme_note),
             )
+            // Over everything else.
+            .children(review)
     }
 }
 

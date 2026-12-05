@@ -6,6 +6,7 @@
 
 mod app;
 mod assets;
+mod diff;
 mod disk;
 #[cfg(test)]
 mod editor_layout_tests;

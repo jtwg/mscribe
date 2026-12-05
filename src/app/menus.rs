@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
+use super::review::CompareWithSaved;
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
 
@@ -109,6 +110,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("Duplicate", DuplicateDocument),
             MenuItem::action("Rename…", RenameDocument),
             MenuItem::action("Move To…", MoveDocument),
+            MenuItem::action("Compare with Saved…", CompareWithSaved),
             MenuItem::separator(),
             MenuItem::action("Show in Finder", ShowDocumentInFinder),
         ]),

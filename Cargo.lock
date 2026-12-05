@@ -4416,6 +4416,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "similar",
  "trash",
  "tree-sitter",
  "tree-sitter-c-sharp",
