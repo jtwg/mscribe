@@ -16,6 +16,7 @@ mod fsutil;
 mod library;
 mod links;
 mod search;
+mod session;
 mod settings;
 mod settings_window;
 mod syntax;
@@ -120,7 +121,22 @@ fn main() {
 
         // Menus are built by the main window, from its settings.
 
-        app::open_window(open, true, cx);
+        // Every window and tab from last time, else one window with the last
+        // file. A file named on the command line opens on top.
+        if app::restore_session(cx) {
+            if let Some(file) = open {
+                open_from_finder(vec![file], cx);
+            }
+        } else {
+            app::open_window(open, true, cx);
+        }
+        // Remember them all as mscribe quits, however it quits (⌘Q, the Dock,
+        // logging out). This runs before the windows close.
+        cx.on_app_quit(|cx| {
+            app::save_session(cx);
+            async {}
+        })
+        .detach();
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while let Some(urls) = finder_rx.next().await {

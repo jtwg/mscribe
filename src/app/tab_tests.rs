@@ -364,3 +364,53 @@ fn open_to_the_side_moves_a_file_from_this_side(cx: &mut TestAppContext) {
     cx.update(|window, cx| assert!(editor.read(cx).focus_handle(cx).is_focused(window), "b.md has the keyboard"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What's saved when mscribe quits comes back the same: groups, tabs, the
+/// tab in front of each, the focused group, and each document's view.
+/// Untitled documents aren't kept.
+#[gpui_kit::test]
+fn windows_are_restored_as_they_were(cx: &mut TestAppContext) {
+    use crate::settings::ReadingWidth;
+    let dir = temp_dir("session");
+    let (a, b, c) = (dir.join("a.md"), dir.join("b.md"), dir.join("c.md"));
+    for f in [&a, &b, &c] {
+        std::fs::write(f, "# x").unwrap();
+    }
+    let (view, cx) = window(cx);
+    let (a1, b1, c1) = (a.clone(), b.clone(), c.clone());
+    view.update_in(cx, move |this, window, cx| {
+        this.open_path(a1, window, cx);
+        this.open_in_new_tab(b1, window, cx);
+        this.open_blank_tab(window, cx); // untitled: not kept
+        this.open_to_the_side(c1, window, cx);
+    });
+    let right = front(&view, cx);
+    right.update(cx, |d, cx| {
+        d.set_layout(Layout::Read, cx);
+        d.set_width(ReadingWidth::Wide, cx);
+    });
+    let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+        gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(20.)),
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(800.)),
+    ));
+    let saved = view.read_with(cx, |this, cx| this.saved(bounds, cx));
+    assert_eq!(saved.groups.len(), 2);
+    assert_eq!(saved.groups[0].tabs.len(), 2, "the untitled tab isn't kept");
+    assert_eq!(saved.focused_group, 1);
+    assert_eq!((saved.bounds.x, saved.bounds.width), (10., 1200.));
+
+    // A fresh window, filled from it.
+    let (fresh, cx) = cx.add_window_view(|window, cx| MainWindow::new(None, false, window, cx));
+    let again = saved.clone();
+    fresh.update_in(cx, move |this, window, cx| this.restore(&again, window, cx));
+    fresh.read_with(cx, |this, cx| {
+        let files: Vec<Vec<_>> =
+            this.groups.iter().map(|g| g.tabs.iter().map(|d| d.read(cx).file.clone().unwrap()).collect()).collect();
+        assert_eq!(files, vec![vec![a.clone(), b.clone()], vec![c.clone()]]);
+        assert_eq!(this.focused_group, 1);
+        let right = this.doc().read(cx);
+        assert_eq!((right.settings.layout, right.settings.width), (Layout::Read, ReadingWidth::Wide));
+        assert_eq!(this.doc_subscriptions.len(), 3, "the starting empty document is gone");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

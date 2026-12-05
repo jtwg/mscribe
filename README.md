@@ -13,6 +13,9 @@ A Markdown reader and editor for macOS.
   fenced code blocks.
 - **Find anything.** ⌘F finds in the source and the rendered text at once, with
   match case, whole word and regular expressions; ⌘G and ⇧⌘G step through matches.
+- **Tabs, windows and side by side.** Several documents per window in tabs, two
+  side by side (⌘\\), and as many windows as you like. Quit and reopen, and they're
+  all back where you left them.
 - **Make it yours.** Settings (⌘,) for text size, reading and code fonts, and line
   spacing. Menus and shortcuts follow macOS conventions.
 - **Bring your colors.** Built-in light and dark themes, and you can import
