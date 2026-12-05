@@ -47,7 +47,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn from_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
@@ -74,12 +74,24 @@ pub const LOCATE_WAIT: Duration = Duration::from_secs(2);
 /// The volume `path` was on, as far as its path tells: bookmarks on the
 /// same volume are looked up one after another, and different volumes in
 /// parallel, so one server that's slow to answer can't hold up the rest.
+/// Each cloud provider (Dropbox, Google Drive, OneDrive and others, under
+/// `~/Library/CloudStorage`) and iCloud Drive (`~/Library/Mobile Documents`)
+/// counts as a volume of its own.
 fn volume_of(path: &Path) -> PathBuf {
-    let parts: Vec<_> = path.components().take(3).collect();
-    match parts.get(1).and_then(|c| c.as_os_str().to_str()) {
-        Some("Volumes" | "net" | "Network") => parts.iter().collect(),
-        _ => PathBuf::from("/"),
+    let parts: Vec<_> = path.components().collect();
+    let name = |i: usize| parts.get(i).and_then(|c| c.as_os_str().to_str());
+    if let Some("Volumes" | "net" | "Network") = name(1) {
+        return parts.iter().take(3).collect();
     }
+    // A home folder's Library, wherever the home folder is.
+    if let Some(i) = (0..parts.len()).find(|&i| name(i) == Some("Library")) {
+        match name(i + 1) {
+            Some("CloudStorage") => return parts.iter().take(i + 3).collect(),
+            Some("Mobile Documents") => return parts.iter().take(i + 2).collect(),
+            _ => {}
+        }
+    }
+    PathBuf::from("/")
 }
 
 /// Where each bookmark points now, found on background threads (one per
@@ -269,6 +281,19 @@ mod tests {
         assert_eq!(volume_of(Path::new("/net/nas/home/a.md")), Path::new("/net/nas"));
         assert_eq!(volume_of(Path::new("/Users/me/Notes")), Path::new("/"));
         assert_eq!(volume_of(Path::new("/Volumes")), Path::new("/Volumes"));
+        assert_eq!(
+            volume_of(Path::new("/Users/me/Library/CloudStorage/Dropbox/Notes/a.md")),
+            Path::new("/Users/me/Library/CloudStorage/Dropbox")
+        );
+        assert_eq!(
+            volume_of(Path::new("/Users/me/Library/CloudStorage/GoogleDrive-me@example.com/My Drive")),
+            Path::new("/Users/me/Library/CloudStorage/GoogleDrive-me@example.com")
+        );
+        assert_eq!(
+            volume_of(Path::new("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/a.md")),
+            Path::new("/Users/me/Library/Mobile Documents")
+        );
+        assert_eq!(volume_of(Path::new("/Users/me/Library/Application Support/x")), Path::new("/"));
     }
 
     #[test]
