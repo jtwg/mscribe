@@ -38,6 +38,7 @@ xattr = "1.7.0"
 [dev-dependencies]
 # GPUI's headless test windows, for tests that lay out real components.
 gpui-kit = { version = "0.12.0", features = ["test-support"] }
+sha2 = "0.10"
 
 # A locally patched copy of GPUI Kit's gpui-base (see vendor/README.md).
 [patch.crates-io]

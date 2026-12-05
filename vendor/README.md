@@ -29,6 +29,14 @@ Nothing else differs from the published crate. To see the exact changes:
 diff -ru ~/.cargo/registry/src/*/gpui-base-0.12.0 vendor/gpui-base
 ```
 
+**Checked:** `vendor/gpui-base.sha256` lists a SHA-256 hash for every file
+here, and a test (`src/vendor_check.rs`) fails if any file differs, appears or
+disappears, since Cargo doesn't checksum a local `[patch]` copy. After a
+deliberate change, run `scripts/vendor-manifest.sh`: it regenerates the list
+and shows which files differ from the published crate (only the ones above
+should).
+
 **Upgrading GPUI Kit:** re-apply these changes to the new gpui-base version
-(or drop this copy if GPUI Kit has added an equivalent API), then run
-`cargo test` in `vendor/gpui-base` and in mscribe.
+(or drop this copy if GPUI Kit has added an equivalent API), run
+`scripts/vendor-manifest.sh`, then run `cargo test` in `vendor/gpui-base` and
+in mscribe.
