@@ -2,9 +2,11 @@
    wordmark and headings; the system's sans-serif for everything else.
    The band is a synthwave sunset from the same palette as the icon: hot
    pink #fa008c lower left to orange #ff9500 upper right, along the icon's
-   35° axis. Text on it is the icon's pale pink #fce2ea; the wordmark and
-   headings are the icon gradient's dark end, plum #522061. Young Serif has
-   only a regular weight; bold is the browser's, as in the icon. */
+   35° axis. Text on it, the wordmark included, is the icon's pale pink
+   #fce2ea. Headings are plum #522061 (the icon gradient's dark end), or
+   the band's orange in dark mode. Young Serif is used at its one weight,
+   regular, as in the icon: it's a heavy face, and browser-made bold
+   distorts it. */
 
 @font-face {
   font-family: "Young Serif";
@@ -18,7 +20,7 @@
   color-scheme: light dark;
   --gradient: linear-gradient(55deg, #fa008c, #ff9500);
   --on-band: #fce2ea;
-  --wordmark: #522061;
+  --wordmark: #fce2ea;
   --text: #1d1d1f;
   --muted: #6e6e73;
   --bg: #fdfbfc;
@@ -34,7 +36,7 @@
     --muted: #a59ca2;
     --bg: #17131a;
     --rule: #3a2f3d;
-    --heading: #ff76c4;
+    --heading: #ff9500;
     --link: #ff76c4;
   }
 }
@@ -49,7 +51,7 @@ body {
 }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-h1, h2, h3 { font-family: var(--serif); font-weight: 700; color: var(--heading); line-height: 1.2; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 400; color: var(--heading); line-height: 1.2; }
 h1 { font-size: 2.4rem; margin: 0 0 0.5rem; }
 h2 { font-size: 1.5rem; margin: 2.5rem 0 0.5rem; }
 h3 { font-size: 1.15rem; margin: 1.75rem 0 0.25rem; }
@@ -65,7 +67,7 @@ code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
 .band nav .home { margin-right: auto; font-family: var(--serif); font-size: 1.35rem; }
 .band nav a:hover { text-decoration: none; opacity: 0.8; }
 
-.wordmark { font-family: var(--serif); font-weight: 700; letter-spacing: -0.01em; }
+.wordmark { font-family: var(--serif); font-weight: 400; letter-spacing: -0.01em; }
 
 /* Home page: the icon and wordmark, large. */
 .hero { text-align: center; padding: 1rem 0 4.5rem; }
