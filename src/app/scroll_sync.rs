@@ -25,6 +25,13 @@ pub(super) enum Leader {
 #[derive(Default)]
 pub(super) struct ScrollSync {
     leader: Option<Leader>,
+    /// A sync is already scheduled for after the next frame. Scrolling sends
+    /// several events per frame; syncing once per frame, after the follower
+    /// has been drawn where the last sync put it, keeps every sync working
+    /// from positions that match (syncing per event overshot: jitter).
+    scheduled: bool,
+    /// Frames left to refine the editor's position after an estimate.
+    refine: usize,
     /// The editor's scroll position after the last sync, to notice changes.
     last_editor_y: Option<f32>,
     /// Where each source line starts, for the text it was computed from.
@@ -92,7 +99,20 @@ impl MainWindow {
             return;
         }
         self.scroll_sync.leader = Some(leader);
-        cx.on_next_frame(window, |this, window, cx| this.sync_scroll(window, cx));
+        self.scroll_sync.refine = 3;
+        self.schedule_sync(window, cx);
+    }
+
+    /// Sync once, after the next frame is drawn.
+    fn schedule_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_sync.scheduled {
+            return;
+        }
+        self.scroll_sync.scheduled = true;
+        cx.on_next_frame(window, |this, window, cx| {
+            this.scroll_sync.scheduled = false;
+            this.sync_scroll(window, cx);
+        });
     }
 
     /// The editor changed (scrolled by the keyboard, say): follow it if it's
@@ -103,7 +123,7 @@ impl MainWindow {
         }
         let y = f32::from(self.editor.read(cx).scroll_offset().y);
         if self.scroll_sync.last_editor_y != Some(y) {
-            cx.on_next_frame(window, |this, window, cx| this.sync_scroll(window, cx));
+            self.schedule_sync(window, cx);
         }
     }
 
@@ -127,7 +147,7 @@ impl MainWindow {
         let Some(blocks) = self.preview_blocks(cx) else { return };
         match self.scroll_sync.leader {
             Some(Leader::Editor) => self.preview_follow_editor(&blocks, window, cx),
-            Some(Leader::Preview) => self.editor_follow_preview(&blocks, 3, window, cx),
+            Some(Leader::Preview) => self.editor_follow_preview(&blocks, window, cx),
             None => {}
         }
     }
@@ -199,14 +219,8 @@ impl MainWindow {
 
     /// Scroll the editor to the preview's position. The editor scrolls by
     /// pixels, and a line far off screen hasn't been laid out yet, so the
-    /// first move may be an estimate; `attempts` more frames refine it.
-    fn editor_follow_preview(
-        &mut self,
-        blocks: &[Block],
-        attempts: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// first move may be an estimate, refined over the next few frames.
+    fn editor_follow_preview(&mut self, blocks: &[Block], window: &mut Window, cx: &mut Context<Self>) {
         let scroll = self.preview_scroll.clone();
         let line = if scroll.offset().y >= px(0.) {
             0.0
@@ -233,14 +247,9 @@ impl MainWindow {
             close && e.row_bounds(row).is_some()
         });
         self.scroll_sync.last_editor_y = Some(f32::from(self.editor.read(cx).scroll_offset().y));
-        if !settled && attempts > 0 {
-            cx.on_next_frame(window, move |this, window, cx| {
-                if this.scroll_sync.leader == Some(Leader::Preview)
-                    && let Some(blocks) = this.preview_blocks(cx)
-                {
-                    this.editor_follow_preview(&blocks, attempts - 1, window, cx);
-                }
-            });
+        if !settled && self.scroll_sync.refine > 0 {
+            self.scroll_sync.refine -= 1;
+            self.schedule_sync(window, cx);
         }
     }
 }
