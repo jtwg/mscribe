@@ -22,10 +22,21 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+/// The folder tab that brings back a collapsed sidebar: its shape, and its
+/// outline.
+pub const FOLDER_TAB: &str = "mscribe/folder-tab.svg";
+pub const FOLDER_TAB_OUTLINE: &str = "mscribe/folder-tab-outline.svg";
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == FOLDER_TAB {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/ui/folder-tab.svg"))));
+        }
+        if path == FOLDER_TAB_OUTLINE {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/ui/folder-tab-outline.svg"))));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -77,5 +88,7 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} isn't bundled");
         }
+        assert!(AppAssets.load(super::FOLDER_TAB).unwrap().is_some(), "the folder tab isn't bundled");
+        assert!(AppAssets.load(super::FOLDER_TAB_OUTLINE).unwrap().is_some(), "its outline isn't bundled");
     }
 }

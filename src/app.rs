@@ -25,8 +25,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -614,29 +613,35 @@ impl MainWindow {
 
     // ---- Rendering -------------------------------------------------------
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar)
+    /// With the sidebar hidden, a folder tab at the window's left edge, in
+    /// the sidebar's colours, brings it back.
+    fn render_sidebar_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fill, outline, ink, hover) =
+            (theme.sidebar, theme.sidebar_border, theme.muted_foreground, theme.secondary_hover);
+        div()
+            .id("sidebar-tab")
+            .group("sidebar-tab")
+            .absolute()
+            .left_0()
+            .top(px(48.))
+            .w(px(20.))
+            .h(px(76.))
+            .cursor_pointer()
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Show Sidebar (⌃⌘S)").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)))
             .child(
-                Button::new("sidebar")
-                    // The sidebar symbol Finder, Mail and Notes use.
-                    .icon(gpui_kit::assets::IconName::PanelLeft)
-                    .small()
-                    .ghost()
-                    .tooltip(if self.settings.sidebar_visible {
-                        "Hide Sidebar (⌃⌘S)"
-                    } else {
-                        "Show Sidebar (⌃⌘S)"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
+                svg()
+                    .path(crate::assets::FOLDER_TAB)
+                    .absolute()
+                    .size_full()
+                    .text_color(fill)
+                    .group_hover("sidebar-tab", move |s| s.text_color(hover)),
             )
-            .child(div().flex_1())
-            .child(self.render_split_button(cx))
+            .child(svg().path(crate::assets::FOLDER_TAB_OUTLINE).absolute().size_full().text_color(outline))
+            .child(div().absolute().size_full().flex().items_center().justify_center().pr(px(2.)).child(
+                gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ChevronRight).size_3().text_color(ink),
+            ))
     }
 
     /// One group: its tab bar (with the document's view controls) and the
@@ -789,13 +794,14 @@ impl Render for MainWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_toolbar(cx))
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .when(self.settings.sidebar_visible, |d| d.child(self.render_sidebar(cx)))
-                    .child(v_flex().flex_1().min_w_0().h_full().child(groups)),
+                    .child(v_flex().flex_1().min_w_0().h_full().child(groups))
+                    .when(!self.settings.sidebar_visible, |d| d.child(self.render_sidebar_tab(cx))),
             )
             .child(
                 h_flex()

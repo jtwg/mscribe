@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 76" width="20" height="76">
+  <!-- A manila folder's tab, sticking out of the window's left edge: slanted
+       ends and rounded corners, like the tab on a file folder. Drawn in one
+       colour (GPUI tints it). -->
+  <path d="M0 0 L11 5 Q18 8 18 15 L18 61 Q18 68 11 71 L0 76 Z"/>
+</svg>

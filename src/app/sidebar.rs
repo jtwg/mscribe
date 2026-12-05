@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 
-use crate::app::Status;
+use crate::app::{Status, ToggleSidebar};
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -634,16 +634,15 @@ impl MainWindow {
                             .text_color(muted)
                             .child(if searching { "SEARCH" } else { "FOLDERS" }),
                     )
-                    .when(!searching, |d| {
-                        d.child(
-                            Button::new("add-folder-icon")
-                                .icon(IconName::Plus)
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Add Folder… (⇧⌘O)")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_folder(&AddFolder, window, cx))),
-                        )
-                    }),
+                    // Collapse the sidebar into the folder tab at the left edge.
+                    .child(
+                        Button::new("hide-sidebar")
+                            .icon(IconName::X)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Hide Sidebar (⌃⌘S)")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
+                    ),
             )
             .children(search_panel)
             .when(!searching, |d| d.child(

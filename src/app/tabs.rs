@@ -533,19 +533,6 @@ impl MainWindow {
         self.open_in_new_tab(path, window, cx);
     }
 
-    /// The toolbar's split button: Split Right, or Join when split.
-    pub(super) fn render_split_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let split = self.groups.len() > 1;
-        Button::new("split-groups")
-            .icon(IconName::SquareSplitHorizontal)
-            .small()
-            .ghost()
-            .selected(split)
-            .tooltip(if split { "Join Side-by-Side Documents (⌘\\)" } else { "Split Right (⌘\\)" })
-            .on_click(cx.listener(|this, _, window, cx| this.split_right(&SplitRight, window, cx)))
-            .into_any_element()
-    }
-
     /// The view controls for group `g`'s document: Edit / Split / Read and,
     /// in Read, the reading width, as compact icons.
     fn render_view_controls(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
