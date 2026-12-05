@@ -57,10 +57,11 @@ EXPIRES=$(pb "ExpirationDate")
 say "Profile: $(pb Name), team $TEAM, expires $EXPIRES"
 
 # The signing identities, by fingerprint (names can be ambiguous).
-APP_SIGNER=$(security find-identity -v -p codesigning | grep "\"Apple Distribution" | awk '{print $2}' | head -1)
-PKG_SIGNER=$(security find-identity -v | grep "\"3rd Party Mac Developer Installer\|\"Mac Installer Distribution" | awk '{print $2}' | head -1)
-[ -n "$APP_SIGNER" ] || fail "No Apple Distribution certificate in the keychain."
-[ -n "$PKG_SIGNER" ] || fail "No Mac Installer Distribution certificate in the keychain."
+# Only the profile's team's: the keychain may hold another team's too.
+APP_SIGNER=$(security find-identity -v -p codesigning | grep "\"Apple Distribution: .*($TEAM)\"" | awk '{print $2}' | head -1)
+PKG_SIGNER=$(security find-identity -v | grep "\"\(3rd Party Mac Developer Installer\|Mac Installer Distribution\): .*($TEAM)\"" | awk '{print $2}' | head -1)
+[ -n "$APP_SIGNER" ] || fail "No Apple Distribution certificate for team $TEAM in the keychain."
+[ -n "$PKG_SIGNER" ] || fail "No Mac Installer Distribution certificate for team $TEAM in the keychain."
 
 # ---- Build: both architectures, then one universal binary -----------------
 say "Building for Apple Silicon and Intel (macOS $MIN_MACOS and later)"

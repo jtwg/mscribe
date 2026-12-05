@@ -9,7 +9,7 @@
 //! or until the folder is removed from the sidebar.
 //!
 //! Launch never waits long for them (security review #16): they're first
-//! located on a background thread, without mounting anything or asking the
+//! located on background threads (one per volume), without mounting or asking the
 //! user, for at most [`LOCATE_WAIT`]. One that can't be reached now (a
 //! server or drive that isn't connected) is kept for next time, and its
 //! folder shows as missing meanwhile.
@@ -71,24 +71,42 @@ fn save(bookmarks: &BTreeMap<PathBuf, Vec<u8>>) {
 /// The longest launch waits for bookmarks to be located.
 pub const LOCATE_WAIT: Duration = Duration::from_secs(2);
 
-/// Where each bookmark points now, found on a background thread. Those that
-/// fail, or aren't found within `wait`, are missing from the result.
+/// The volume `path` was on, as far as its path tells: bookmarks on the
+/// same volume are looked up one after another, and different volumes in
+/// parallel, so one server that's slow to answer can't hold up the rest.
+fn volume_of(path: &Path) -> PathBuf {
+    let parts: Vec<_> = path.components().take(3).collect();
+    match parts.get(1).and_then(|c| c.as_os_str().to_str()) {
+        Some("Volumes" | "net" | "Network") => parts.iter().collect(),
+        _ => PathBuf::from("/"),
+    }
+}
+
+/// Where each bookmark points now, found on background threads (one per
+/// volume). Those that fail, or aren't found within `wait`, are missing
+/// from the result.
 fn locate_all(bookmarks: &BTreeMap<PathBuf, Vec<u8>>, wait: Duration) -> BTreeMap<PathBuf, Location> {
-    let work: Vec<(PathBuf, Vec<u8>)> = bookmarks.iter().map(|(p, b)| (p.clone(), b.clone())).collect();
-    let count = work.len();
+    let mut by_volume: BTreeMap<PathBuf, Vec<(PathBuf, Vec<u8>)>> = BTreeMap::new();
+    for (path, bookmark) in bookmarks {
+        by_volume.entry(volume_of(path)).or_default().push((path.clone(), bookmark.clone()));
+    }
     let (tx, rx) = mpsc::channel();
-    // Left running if it's slow; it stops at its next send once nobody's
-    // listening.
-    std::thread::spawn(move || {
-        for (path, bookmark) in work {
-            if tx.send((path, mscribe_bookmarks::locate(&bookmark).ok())).is_err() {
-                return;
+    for (_, work) in by_volume {
+        let tx = tx.clone();
+        // Left running if it's slow; it stops at its next send once nobody's
+        // listening.
+        std::thread::spawn(move || {
+            for (path, bookmark) in work {
+                if tx.send((path, mscribe_bookmarks::locate(&bookmark).ok())).is_err() {
+                    return;
+                }
             }
-        }
-    });
+        });
+    }
+    drop(tx);
     let deadline = Instant::now() + wait;
     let mut found = BTreeMap::new();
-    for _ in 0..count {
+    for _ in 0..bookmarks.len() {
         let Ok((path, location)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else { break };
         if let Some(location) = location {
             found.insert(path, location);
@@ -197,7 +215,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use super::{AccessStore, from_hex, in_trash, locate_all, to_hex};
+    use super::{AccessStore, from_hex, in_trash, locate_all, to_hex, volume_of};
 
     fn temp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("mscribe-access-{}-{name}", std::process::id()));
@@ -237,6 +255,14 @@ mod tests {
         // Nothing waits past the deadline (here, none at all).
         assert!(locate_all(&saved, Duration::ZERO).len() <= 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_volume_is_looked_up_separately() {
+        assert_eq!(volume_of(Path::new("/Volumes/Share/notes/a.md")), Path::new("/Volumes/Share"));
+        assert_eq!(volume_of(Path::new("/net/nas/home/a.md")), Path::new("/net/nas"));
+        assert_eq!(volume_of(Path::new("/Users/me/Notes")), Path::new("/"));
+        assert_eq!(volume_of(Path::new("/Volumes")), Path::new("/Volumes"));
     }
 
     #[test]
