@@ -243,7 +243,13 @@ impl MainWindow {
         if enabled && matches!(mode, Mode::Visual | Mode::VisualLine) {
             let text = self.editor.read(cx).value();
             if let Some((range, reversed)) = self.vim.visual_selection(&text, self.vim_head) {
-                self.editor.update(cx, |e, cx| e.set_selected_range_with_direction(range, reversed, cx));
+                let head = self.vim_head;
+                self.editor.update(cx, |e, cx| {
+                    e.set_selected_range_with_direction(range, reversed, cx);
+                    // Selecting scrolls to the selection's fixed end; keep
+                    // the end that moves (Vim's cursor) in view instead.
+                    e.reveal_offset(head, cx);
+                });
             }
         }
         self.block_cursor_at = None;

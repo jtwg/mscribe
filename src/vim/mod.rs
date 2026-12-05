@@ -1197,22 +1197,7 @@ impl Vim {
                     self.anchor = c;
                     Outcome::handled()
                 }
-                Key::Ctrl(k @ ('d' | 'u' | 'f' | 'b')) => {
-                    let n = self.take_count().max(1);
-                    let lines = match k {
-                        'd' | 'u' => (ctx.page_lines / 2).max(1),
-                        _ => ctx.page_lines.saturating_sub(2).max(1),
-                    } * n;
-                    let motion = if k == 'd' || k == 'f' { Motion::Down } else { Motion::Up };
-                    let last = t::line_count(text) - 1;
-                    let line = t::line_of(text, c);
-                    let steps = if matches!(motion, Motion::Down) { lines.min(last - line) } else { lines.min(line) };
-                    if steps == 0 {
-                        return Outcome::handled();
-                    }
-                    let (p, _) = self.motion(motion, steps, None, ctx).unwrap_or((c, Kind::Exclusive));
-                    Outcome::at(p)
-                }
+                Key::Ctrl(k @ ('d' | 'u' | 'f' | 'b')) => self.page(k, ctx),
                 _ => Outcome::handled(),
             };
         };
@@ -1422,6 +1407,26 @@ impl Vim {
 
     // ---- Visual mode -----------------------------------------------------
 
+    /// Ctrl-D / Ctrl-U (half a page) and Ctrl-F / Ctrl-B (a page, less two
+    /// lines), in Normal and Visual mode.
+    fn page(&mut self, k: char, ctx: &Ctx) -> Outcome {
+        let (text, c) = (ctx.text, ctx.cursor);
+        let n = self.take_count().max(1);
+        let lines = match k {
+            'd' | 'u' => (ctx.page_lines / 2).max(1),
+            _ => ctx.page_lines.saturating_sub(2).max(1),
+        } * n;
+        let motion = if k == 'd' || k == 'f' { Motion::Down } else { Motion::Up };
+        let last = t::line_count(text) - 1;
+        let line = t::line_of(text, c);
+        let steps = if matches!(motion, Motion::Down) { lines.min(last - line) } else { lines.min(line) };
+        if steps == 0 {
+            return Outcome::handled();
+        }
+        let (p, _) = self.motion(motion, steps, None, ctx).unwrap_or((c, Kind::Exclusive));
+        Outcome::at(p)
+    }
+
     fn handle_visual(&mut self, key: Key, ctx: &Ctx) -> Outcome {
         let text = ctx.text;
         let c = ctx.cursor;
@@ -1568,6 +1573,8 @@ impl Vim {
                 self.mode = Mode::VisualLine;
                 Outcome::handled()
             }
+            // Paging extends the selection, as in Vim.
+            Key::Ctrl(k @ ('d' | 'u' | 'f' | 'b')) => self.page(k, ctx),
             _ => Outcome::handled(),
         }
     }

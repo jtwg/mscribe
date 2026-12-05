@@ -418,6 +418,27 @@ fn paging() {
     assert_eq!(text::line_of(&sim.text, sim.cursor), 0);
 }
 
+/// Paging in Visual mode moves the cursor and extends the selection.
+#[test]
+fn paging_in_visual_mode() {
+    let text: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    let mut sim = Sim::new(&format!("|{text}"));
+    sim.keys("V<c-f>");
+    assert_eq!(sim.vim.mode, Mode::VisualLine, "still selecting");
+    assert_eq!(text::line_of(&sim.text, sim.cursor), 8);
+    let (range, _) = sim.vim.visual_selection(&sim.text, sim.cursor).unwrap();
+    assert_eq!(text::line_of(&sim.text, range.end.saturating_sub(1)), 8, "the selection reaches line 8");
+    sim.keys("<c-d>");
+    assert_eq!(text::line_of(&sim.text, sim.cursor), 13);
+    sim.keys("<c-b>");
+    assert_eq!(text::line_of(&sim.text, sim.cursor), 5);
+    // And the whole paged selection can be deleted.
+    let mut sim = Sim::new(&format!("|{text}"));
+    sim.keys("v<c-d>d");
+    assert_eq!(sim.vim.mode, Mode::Normal);
+    assert!(sim.text.starts_with("ine 5"), "deleted from the start to the cursor: {:?}", &sim.text[..12]);
+}
+
 #[test]
 fn change_with_counts() {
     check("|a b c d e f g h i j", "c8wX<esc>", "|X i j");

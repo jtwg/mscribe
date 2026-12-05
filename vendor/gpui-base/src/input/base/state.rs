@@ -1,3 +1,5 @@
+// Modified for mscribe (2026-12-04): adds InputBaseState::reveal_offset. See
+// vendor/README.md.
 //! A text input field that allows the user to enter text.
 //!
 //! Based on the `Input` example from the `gpui` crate.
@@ -3905,6 +3907,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// On a single-line input there is no second cursor to add, so the call
     /// replaces the selection instead.
     /// The view scrolls to the new selection.
+    /// mscribe patch: scroll the least needed to show byte `offset`,
+    /// without moving the cursor or the selection (for an app that draws its
+    /// own cursor, such as Vim's in Visual mode).
+    pub fn reveal_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.scroll_to(offset.min(self.text.len()), None, cx);
+        cx.notify();
+    }
+
     pub fn add_selection(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if !self.is_multi_line() {
             self.set_selected_range(range, cx);
