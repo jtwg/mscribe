@@ -297,3 +297,66 @@ fn vim_reading_keys(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Security review #10: a Vim command half-typed in the editor doesn't
+/// survive a trip to the preview and back.
+#[gpui_kit::test]
+fn half_typed_vim_commands_dont_survive_the_preview(cx: &mut TestAppContext) {
+    use crate::vim::Key;
+    let dir = temp_dir("pending");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_engine_key(Key::Char('d'), window, cx);
+        assert_eq!(d.vim.pending_keys(), "d");
+        d.set_layout(Layout::Read, cx);
+        d.reader_key(Key::Char('i'), window, cx);
+        d.vim_engine_key(Key::Esc, window, cx);
+        d.vim_engine_key(Key::Char('j'), window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\nthree\nfour\n", "nothing deleted");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Security review #11: a closed document is freed, so a save panel still
+/// open for it has nothing to save into.
+#[gpui_kit::test]
+fn a_closed_documents_save_panel_writes_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    type_unsaved(&view, "short-lived", cx);
+    let doc = front(&view, cx);
+    let weak = doc.downgrade();
+    let id = doc.entity_id();
+    drop(doc);
+    view.update_in(cx, |this, window, cx| this.remove_doc(id, window, cx));
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none(), "the document is gone, so its panel's completion can't run");
+}
+
+/// Open to the Side on a file already open on this side moves it across.
+#[gpui_kit::test]
+fn open_to_the_side_moves_a_file_from_this_side(cx: &mut TestAppContext) {
+    let dir = temp_dir("side-move");
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    std::fs::write(&a, "# A").unwrap();
+    std::fs::write(&b, "# B").unwrap();
+    let (view, cx) = window(cx);
+    let (a1, b1) = (a.clone(), b.clone());
+    view.update_in(cx, move |this, window, cx| {
+        this.open_path(a1, window, cx);
+        this.open_in_new_tab(b1, window, cx);
+    });
+    assert_eq!(tab_counts(&view, cx), vec![2]);
+    let b2 = b.clone();
+    view.update_in(cx, move |this, window, cx| this.open_to_the_side(b2, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![1, 1], "b.md moved across, nothing left empty");
+    front(&view, cx).read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&b)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

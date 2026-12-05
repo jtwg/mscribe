@@ -262,6 +262,12 @@ impl DocView {
     /// Edit, Split or Read, for this document.
     pub(super) fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.settings.layout = layout;
+        // The editor is going off screen: a half-typed Vim command there
+        // mustn't run later, on keys typed after coming back (security
+        // review #10).
+        if layout == Layout::Read {
+            self.vim.cancel_pending();
+        }
         // Search what's now on screen: the source, the rendered text or both.
         self.schedule_find_refresh(cx);
         cx.emit(DocEvent::ViewChanged);
@@ -329,8 +335,9 @@ impl DocView {
     }
 
     /// Compare the open file with what's on disk now, and act on any change
-    /// another app made (also when a tab comes back to the front, since only
-    /// the active tab's file is watched).
+    /// another app made (reload, or show the changed or deleted bar). Run
+    /// when the watcher reports a change, and when a document comes to the
+    /// front.
     pub(super) fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.file.clone() else { return };
         let on_disk = std::fs::read_to_string(&file).ok();
@@ -392,7 +399,8 @@ impl DocView {
         cx.notify();
     }
 
-    /// Close the document (asking about unsaved changes) and show the welcome screen.
+    /// Close this document's tab, asking about unsaved changes first (the
+    /// "Close Document" button on the deleted-file bar).
     fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_close(window, cx);
     }

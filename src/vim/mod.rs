@@ -392,6 +392,12 @@ impl Vim {
         }
     }
 
+    /// Forget a half-typed command (an operator, a count, a `g`…), as Esc
+    /// would, without changing mode: the editor went off screen.
+    pub fn cancel_pending(&mut self) {
+        self.reset_pending();
+    }
+
     fn reset_pending(&mut self) {
         self.pending = Pending::None;
         self.count = None;

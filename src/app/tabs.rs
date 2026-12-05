@@ -540,10 +540,29 @@ impl MainWindow {
     /// Open `path` in the other group (creating it if there's only one), so
     /// it's side by side with the document in front.
     pub(super) fn open_to_the_side(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((g, t)) = self.tab_with_file(&path, cx)
-            && g != self.focused_group
-        {
-            self.activate(g, t, window, cx);
+        if let Some((g, t)) = self.tab_with_file(&path, cx) {
+            if g != self.focused_group {
+                // Already on the other side.
+                self.activate(g, t, window, cx);
+                return;
+            }
+            // On this side: move its tab across (a group's only tab moves
+            // into a new group; the side it leaves closes if it empties).
+            if self.groups.len() < MAX_GROUPS {
+                if self.groups[g].tabs.len() > 1 {
+                    let doc = self.groups[g].tabs.remove(t);
+                    self.groups[g].active = self.groups[g].active.min(self.groups[g].tabs.len() - 1);
+                    self.groups.insert(g + 1, Group { tabs: vec![doc], active: 0 });
+                    self.focused_group = g + 1;
+                    self.update_title(window, cx);
+                    self.refresh_menus(cx);
+                    cx.notify();
+                }
+            } else {
+                let other = if g == 0 { 1 } else { 0 };
+                let end = self.groups[other].tabs.len();
+                self.move_tab((g, t), (other, end), window, cx);
+            }
             return;
         }
         let other = if self.groups.len() < MAX_GROUPS {

@@ -133,6 +133,9 @@ impl DocView {
     /// was at the top of the preview.
     fn edit_from_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.preview_top_source_offset(cx).unwrap_or(0);
+        // Nothing half-typed in the editor before carries over (security
+        // review #10).
+        self.vim.cancel_pending();
         self.set_layout(Layout::Edit, cx);
         self.vim.mode = Mode::Insert;
         self.vim_head = at;
