@@ -309,12 +309,38 @@ impl DocView {
             let read = read.await;
             this.update_in(cx, |this, window, cx| {
                 // Something else was opened here meanwhile.
-                if !this.loading || this.file.as_ref() != Some(&path) {
+                if !this.loading {
+                    return;
+                }
+                if this.file.as_ref() != Some(&path) {
+                    // Renamed or moved meanwhile: read it from its new place.
+                    // (Trashed: `clear_document` already stopped the wait.)
+                    match this.file.clone() {
+                        Some(moved) => this.open_in_background(moved, window, cx),
+                        None => this.loading = false,
+                    }
                     return;
                 }
                 this.loading = false;
                 match read {
-                    Some(read) => this.apply_loaded(path, read, window, cx),
+                    Some(Ok(text)) => this.apply_loaded(path, Ok(text), window, cx),
+                    // It exists but can't be read (not UTF-8, too big, no
+                    // permission, a network hiccup): let go of the file, so
+                    // a save can't write the empty editor over it (security
+                    // review #14). It's an untitled document saying why.
+                    Some(Err(why)) => {
+                        this.file = None;
+                        this.disk_text = None;
+                        this.disk_notice = None;
+                        this.dirty = false;
+                        this.status = Some(Status::error(format!(
+                            "Couldn't reopen {}: {why}",
+                            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                        )));
+                        cx.emit(DocEvent::FileChanged);
+                        cx.emit(DocEvent::Changed);
+                        cx.notify();
+                    }
                     None => {
                         this.file = None;
                         cx.emit(DocEvent::Gone);
@@ -469,6 +495,8 @@ impl DocView {
 
     /// Close the document without asking, back to the welcome screen.
     pub(super) fn clear_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A document still opening stops waiting (security review #15).
+        self.loading = false;
         self.file = None;
         self.disk_text = None;
         self.disk_notice = None;

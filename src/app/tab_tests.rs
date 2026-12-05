@@ -458,3 +458,75 @@ fn restored_files_load_in_the_background(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Security review #14: a restored file that exists but can't be read lets
+/// go of its tab, so nothing can be saved over it.
+#[gpui_kit::test]
+fn an_unreadable_restored_file_is_never_saved_over(cx: &mut TestAppContext) {
+    use crate::session::{SavedBounds, SavedGroup, SavedTab, SavedWindow, WindowState};
+    use crate::settings::ReadingWidth;
+    let dir = temp_dir("unreadable");
+    let latin1 = dir.join("latin1.md");
+    let bytes = b"caf\xe9 au lait\n".to_vec();
+    std::fs::write(&latin1, &bytes).unwrap();
+    let saved = SavedWindow {
+        bounds: SavedBounds { x: 0., y: 0., width: 1000., height: 700. },
+        state: WindowState::Windowed,
+        sidebar_visible: true,
+        focused_group: 0,
+        groups: vec![SavedGroup {
+            active: 0,
+            tabs: vec![SavedTab { file: latin1.clone(), layout: Layout::Split, width: ReadingWidth::Readable }],
+        }],
+    };
+    let (view, cx) = window(cx);
+    view.update_in(cx, move |this, window, cx| this.restore(&saved, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        assert!(!d.loading);
+        assert_eq!(d.file, None, "let go of the file");
+        assert!(!d.dirty);
+        assert!(d.status.as_ref().is_some_and(|s| s.error), "and says why");
+        // Saving an untitled document asks for a new name: never the old file.
+        d.check_disk(window, cx);
+        d.save_then(window, cx, |_, _, _| {});
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&latin1).unwrap(), bytes, "the file is untouched");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Security review #15: a file renamed while its tab is opening is read
+/// from its new place; one trashed stops the wait.
+#[gpui_kit::test]
+fn a_file_moved_while_opening_is_followed(cx: &mut TestAppContext) {
+    let dir = temp_dir("moved-opening");
+    let (old, new) = (dir.join("old.md"), dir.join("new.md"));
+    std::fs::write(&old, "# Moving").unwrap();
+    let (view, cx) = window(cx);
+    let doc = front(&view, cx);
+    let opening = old.clone();
+    doc.update_in(cx, move |d, window, cx| d.open_in_background(opening, window, cx));
+    // Renamed before the read lands.
+    std::fs::rename(&old, &new).unwrap();
+    let (from, to) = (old.clone(), new.clone());
+    view.update_in(cx, move |this, window, cx| this.path_moved(&from, &to, window, cx));
+    cx.run_until_parked();
+    doc.read_with(cx, |d, cx| {
+        assert!(!d.loading, "not stuck on Opening…");
+        assert_eq!(d.file.as_ref(), Some(&new));
+        assert_eq!(d.editor.read(cx).value().as_ref(), "# Moving");
+    });
+    // Trashed (cleared) while opening.
+    let opening = new.clone();
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    let other = front(&view, cx);
+    other.update_in(cx, move |d, window, cx| {
+        d.open_in_background(opening, window, cx);
+        d.clear_document(window, cx);
+    });
+    cx.run_until_parked();
+    other.read_with(cx, |d, _| assert!(!d.loading, "the wait stopped"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
