@@ -460,6 +460,9 @@ impl MainWindow {
             // `activate` would cancel a review in the moved document itself.
             self.focused_group = g;
             self.groups[g].active = t;
+            // The keyboard follows the moved document.
+            let front = self.doc().clone();
+            front.update(cx, |d, cx| d.focus(window, cx));
             self.update_title(window, cx);
             self.refresh_menus(cx);
             cx.notify();
@@ -554,6 +557,9 @@ impl MainWindow {
                     self.groups[g].active = self.groups[g].active.min(self.groups[g].tabs.len() - 1);
                     self.groups.insert(g + 1, Group { tabs: vec![doc], active: 0 });
                     self.focused_group = g + 1;
+                    // The keyboard follows, as with Split Right.
+                    let front = self.doc().clone();
+                    front.update(cx, |d, cx| d.focus(window, cx));
                     self.update_title(window, cx);
                     self.refresh_menus(cx);
                     cx.notify();

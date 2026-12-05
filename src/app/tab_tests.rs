@@ -2,7 +2,7 @@
 //! real MainWindow (settings, themes and history go to a temporary folder
 //! under test).
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
 use super::MainWindow;
 use super::doc::DocView;
@@ -357,6 +357,10 @@ fn open_to_the_side_moves_a_file_from_this_side(cx: &mut TestAppContext) {
     let b2 = b.clone();
     view.update_in(cx, move |this, window, cx| this.open_to_the_side(b2, window, cx));
     assert_eq!(tab_counts(&view, cx), vec![1, 1], "b.md moved across, nothing left empty");
-    front(&view, cx).read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&b)));
+    let moved = front(&view, cx);
+    moved.read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&b)));
+    // Typing goes where the menus and ⌘W act: the moved document.
+    let editor = moved.read_with(cx, |d, _| d.editor.clone());
+    cx.update(|window, cx| assert!(editor.read(cx).focus_handle(cx).is_focused(window), "b.md has the keyboard"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
