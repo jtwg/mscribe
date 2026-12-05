@@ -47,35 +47,50 @@ pub(crate) struct Block {
     pub height: f32,
 }
 
+/// Matching points down the document, (source line, preview height): each
+/// block's start and end. Both only increase, so the mapping between them is
+/// one continuous line: blank lines between blocks spread over the gap
+/// between them, rather than pausing one pane while the other moves on.
+fn anchors(blocks: &[Block]) -> Vec<(f32, f32)> {
+    let mut points: Vec<(f32, f32)> = Vec::with_capacity(blocks.len() * 2);
+    for b in blocks {
+        for p in [(b.lines.0, b.top), (b.lines.1, b.top + b.height)] {
+            // Keep both coordinates increasing (blocks never overlap, but be
+            // safe with rounding).
+            if points.last().is_none_or(|l| p.0 >= l.0 && p.1 >= l.1) {
+                points.push(p);
+            }
+        }
+    }
+    points
+}
+
+/// Interpolate along `points` from coordinate `from` (0 = line, 1 = height).
+fn interpolate(points: &[(f32, f32)], value: f32, by_height: bool) -> Option<f32> {
+    let key = |p: &(f32, f32)| if by_height { p.1 } else { p.0 };
+    let out = |p: &(f32, f32)| if by_height { p.0 } else { p.1 };
+    let first = points.first()?;
+    if value <= key(first) {
+        return Some(out(first));
+    }
+    let ix = points.partition_point(|p| key(p) <= value);
+    if ix >= points.len() {
+        return points.last().map(out);
+    }
+    let (a, b) = (points[ix - 1], points[ix]);
+    let span = key(&b) - key(&a);
+    let t = if span > 0.0 { (value - key(&a)) / span } else { 0.0 };
+    Some(out(&a) + t * (out(&b) - out(&a)))
+}
+
 /// The source line (with a fraction) at height `y` in the preview.
 pub(crate) fn line_at(blocks: &[Block], y: f32) -> Option<f32> {
-    let first = blocks.first()?;
-    if y <= first.top {
-        return Some(first.lines.0);
-    }
-    // The block holding `y`, or the next one when `y` is in a gap.
-    let ix = blocks.iter().position(|b| y < b.top + b.height).unwrap_or(blocks.len() - 1);
-    let b = blocks[ix];
-    let frac = if b.height > 0.0 { ((y - b.top) / b.height).clamp(0.0, 1.0) } else { 0.0 };
-    Some(b.lines.0 + frac * (b.lines.1 - b.lines.0))
+    interpolate(&anchors(blocks), y, true)
 }
 
 /// The height in the preview where source line `line` (with a fraction) is.
 pub(crate) fn y_for_line(blocks: &[Block], line: f32) -> Option<f32> {
-    let first = blocks.first()?;
-    if line <= first.lines.0 {
-        return Some(first.top);
-    }
-    // The last block starting at or before `line`.
-    let ix = blocks.iter().rposition(|b| b.lines.0 <= line).unwrap_or(0);
-    let b = blocks[ix];
-    let span = b.lines.1 - b.lines.0;
-    if line >= b.lines.1 {
-        // Between blocks (blank lines): the gap after this block.
-        return Some(b.top + b.height);
-    }
-    let frac = if span > 0.0 { ((line - b.lines.0) / span).clamp(0.0, 1.0) } else { 0.0 };
-    Some(b.top + frac * b.height)
+    interpolate(&anchors(blocks), line, false)
 }
 
 /// The line holding byte `offset`, given where each line starts.
@@ -234,9 +249,19 @@ impl MainWindow {
             let current = e.scroll_offset();
             let new_y = match e.row_bounds(row) {
                 Some(b) => current.y - (b.top() - top) - b.size.height * frac,
+                // Off screen: estimate from the nearest line that is laid
+                // out, at the visible lines' average height (which counts
+                // wrapping), so the next frame's correction is small.
                 None => {
-                    let line_height = e.line_height().unwrap_or(px(20.));
-                    -(line_height * line)
+                    let Some(visible) = laid_out_lines(e) else { return false };
+                    let (first, first_b, last, last_b) = visible;
+                    let rows = (last - first + 1) as f32;
+                    let avg = (last_b.bottom() - first_b.top()) / rows;
+                    if (row as f32) < first as f32 {
+                        current.y - (first_b.top() - top) + avg * (first as f32 - line)
+                    } else {
+                        current.y - (last_b.top() - top) - avg * (line - last as f32)
+                    }
                 }
             };
             let new_y = new_y.min(px(0.));
@@ -252,6 +277,29 @@ impl MainWindow {
             self.schedule_sync(window, cx);
         }
     }
+}
+
+/// The first and last source lines the editor has laid out, with their
+/// bounds.
+fn laid_out_lines(
+    e: &gpui_kit::component::input::EditorState,
+) -> Option<(usize, Bounds<Pixels>, usize, Bounds<Pixels>)> {
+    let start = e.visible_row_range()?.start;
+    // Visible rows count wrapped lines, so source lines are at or before.
+    let mut line = start;
+    while line > 0 && e.row_bounds(line).is_none() {
+        line -= 1;
+    }
+    let mut first = line;
+    while first > 0 && e.row_bounds(first - 1).is_some() {
+        first -= 1;
+    }
+    let first_b = e.row_bounds(first)?;
+    let mut last = first;
+    while e.row_bounds(last + 1).is_some() {
+        last += 1;
+    }
+    Some((first, first_b, last, e.row_bounds(last)?))
 }
 
 #[cfg(test)]
@@ -275,7 +323,7 @@ mod tests {
         assert_eq!(line_at(&b, 50.0), Some(0.0), "above the first block");
         assert_eq!(line_at(&b, 120.0), Some(0.5), "half way down the heading");
         assert_eq!(line_at(&b, 360.0), Some(2.5), "half way down the image");
-        assert_eq!(line_at(&b, 150.0), Some(2.0), "a gap goes to the next block");
+        assert_eq!(line_at(&b, 150.0), Some(1.5), "half way across a gap");
         assert_eq!(line_at(&b, 640.0), Some(6.0));
         assert_eq!(line_at(&[], 0.0), None);
     }
@@ -285,14 +333,14 @@ mod tests {
         let b = blocks();
         assert_eq!(y_for_line(&b, 0.0), Some(100.0));
         assert_eq!(y_for_line(&b, 2.5), Some(360.0), "inside the image");
-        assert_eq!(y_for_line(&b, 3.5), Some(560.0), "a blank line after a block");
+        assert_eq!(y_for_line(&b, 3.5), Some(570.0), "a blank line spreads over the gap");
         assert_eq!(y_for_line(&b, 6.0), Some(640.0));
     }
 
     #[test]
     fn round_trip() {
         let b = blocks();
-        for line in [0.25, 2.0, 2.75, 4.0, 5.5, 7.9] {
+        for line in [0.25, 1.5, 2.0, 2.75, 3.5, 4.0, 5.5, 7.9] {
             let y = y_for_line(&b, line).unwrap();
             assert!((line_at(&b, y).unwrap() - line).abs() < 1e-4, "line {line}");
         }
