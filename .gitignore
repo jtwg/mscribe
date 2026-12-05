@@ -4,3 +4,4 @@
 # Created locally by samples/security/make-tricky-files.sh; its name contains
 # U+202E, so it is never committed.
 samples/security/*fdp.command
+vendor/*/target/
