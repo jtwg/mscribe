@@ -878,6 +878,18 @@ impl Render for MainWindow {
     }
 }
 
+/// Open a file in its default app, or a folder in Finder, by handing its
+/// `file://` URL to macOS (NSWorkspace). Never by starting `/usr/bin/open`:
+/// a sandboxed app shouldn't launch other programs. Callers decide first
+/// whether it may be opened at all (links.rs); apps and other packages are
+/// only ever revealed.
+pub(crate) fn open_with_macos(path: &Path, cx: &mut App) {
+    match links::file_url(path) {
+        Some(url) => cx.open_url(&url),
+        None => cx.reveal_path(path),
+    }
+}
+
 /// A status-bar message. Errors show in red; information doesn't, so a
 /// routine notice ("Imported 1 theme") never looks like a failure.
 #[derive(Clone)]

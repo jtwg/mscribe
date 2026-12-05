@@ -612,7 +612,7 @@ impl DocView {
             }
             // The real file (after symlinks) is what gets opened or shown.
             LinkTarget::Text(path) => cx.emit(DocEvent::Open { path, anchor: None }),
-            LinkTarget::File { resolved, risk: FileRisk::Safe, .. } => cx.open_with_system(&resolved),
+            LinkTarget::File { resolved, risk: FileRisk::Safe, .. } => super::open_with_macos(&resolved, cx),
             LinkTarget::File { path, resolved, risk: FileRisk::Ask } => {
                 let name = Self::file_name_safe(&path);
                 let detail = format!("{}\n\nIt will open in its default app.", Self::target_text(&path, &resolved));
@@ -628,7 +628,7 @@ impl DocView {
                         // the click. Open it only if it's still exactly what was shown.
                         let (risk_now, resolved_now) = links::file_risk(&path);
                         if risk_now == FileRisk::Ask && resolved_now == resolved {
-                            cx.open_with_system(&resolved);
+                            super::open_with_macos(&resolved, cx);
                         } else {
                             this.status = Some(Status::error(format!(
                                 "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",

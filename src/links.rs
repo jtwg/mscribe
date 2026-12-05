@@ -236,6 +236,12 @@ pub fn percent_decode(s: &str) -> String {
 
 /// The path in a `file:` URL (`file:///a/b`, `file://localhost/a/b`, any
 /// letter case), or `None` if it isn't a usable local file URL.
+/// The `file://` URL for an absolute path (spaces and other characters
+/// escaped), for opening it through macOS.
+pub fn file_url(path: &Path) -> Option<String> {
+    url::Url::from_file_path(path).ok().map(|u| u.to_string())
+}
+
 pub fn file_url_path(url: &str) -> Option<PathBuf> {
     let parsed = url::Url::parse(url).ok()?;
     if parsed.scheme() != "file" {
@@ -455,6 +461,18 @@ pub fn find_heading(text: &str, anchor: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_urls_round_trip() {
+        use std::path::Path;
+        for p in ["/Users/me/My Notes/plan.md", "/tmp/café ✓/a#b?.md", "/Volumes/Data/100% done.md"] {
+            let url = super::file_url(Path::new(p)).unwrap();
+            assert!(url.starts_with("file:///"), "{url}");
+            assert!(!url.contains(' '), "escaped: {url}");
+            assert_eq!(super::file_url_path(&url).as_deref(), Some(Path::new(p)));
+        }
+        assert_eq!(super::file_url(Path::new("relative/path.md")), None);
+    }
     use std::fs;
 
     /// A sample folder tree, separate for each test (tests run in parallel).

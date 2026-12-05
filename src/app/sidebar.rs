@@ -675,25 +675,16 @@ impl MainWindow {
     }
 }
 
-/// Open a folder in a Finder window. It goes to Finder explicitly (a plain
-/// `open` would launch an app bundle), and a package is only revealed, never
-/// opened (security review).
+/// Open a folder in a Finder window, through macOS. A package (an app,
+/// say) is only ever revealed, never opened: opening it would launch it
+/// (security review).
 fn open_folder_in_finder(path: &Path, cx: &mut App) {
     if crate::library::is_package(path) || !path.is_dir() {
         cx.reveal_path(path);
         return;
     }
-    match std::process::Command::new("/usr/bin/open").args(["-a", "Finder", "--"]).arg(path).spawn() {
-        // Wait for it off the main thread, so the finished process is
-        // collected rather than left behind until mscribe quits.
-        Ok(mut child) => cx
-            .background_executor()
-            .spawn(async move {
-                let _ = child.wait();
-            })
-            .detach(),
-        Err(_) => cx.reveal_path(path),
-    }
+    // A real folder (not a package, checked above) opens in Finder.
+    super::open_with_macos(path, cx);
 }
 
 /// A path in `dir` named `stem` (plus `.ext`) that doesn't exist yet:
