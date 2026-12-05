@@ -423,8 +423,8 @@ fn ctrl_g_shows_file_info() {
     let mut sim = Sim::new("a\nb\n|c\nd");
     sim.keys("<c-g>");
     assert_eq!(sim.commands, [Command::FileInfo]);
-    assert_eq!(file_info(Some("notes.md"), true, "a\nb\nc\nd", 4), "\"notes.md\" [Modified] 4 lines --75%--");
-    assert_eq!(file_info(None, false, "one line", 0), "[No Name] 1 line --100%--");
+    assert_eq!(file_info(Some("notes.md"), true, 3, 1, 4), "\"notes.md\" [Modified] line 3 of 4 --75%-- col 1");
+    assert_eq!(file_info(None, false, 1, 5, 1), "[No Name] line 1 of 1 --100%-- col 5");
 }
 
 /// Paging in Visual mode moves the cursor and extends the selection.

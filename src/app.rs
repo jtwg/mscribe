@@ -1363,6 +1363,8 @@ impl Render for MainWindow {
             None => "Untitled".into(),
         };
         let vim_status = self.vim_status();
+        let editor_shown =
+            (self.file.is_some() || self.dirty) && (self.plain_text || self.settings.layout != Layout::Read);
         let theme_note = self.palette.as_ref().filter(|p| p.original_text_contrast < 4.5).map(|p| {
             if p.text_brightened {
                 format!("{}: dim text ({:.1}:1) brightened", p.name, p.original_text_contrast)
@@ -1495,6 +1497,11 @@ impl Render for MainWindow {
                     }))
                     .child(div().truncate().child(file_label))
                     .when(self.dirty, |d| d.child("Edited"))
+                    // Where the cursor is, while the editor is on screen.
+                    .when(editor_shown, |d| {
+                        let (line, col, _) = self.cursor_line_col(cx);
+                        d.child(div().text_color(cx.theme().muted_foreground).child(format!("Ln {line}, Col {col}")))
+                    })
                     .child(div().flex_1())
                     .children(self.status.clone().map(|s| {
                         // Red only for errors; information in the status bar's normal muted text.

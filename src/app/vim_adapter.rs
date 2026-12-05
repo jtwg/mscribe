@@ -212,8 +212,8 @@ impl MainWindow {
             Command::Quit => self.confirm_discard(window, cx, |this, window, cx| this.remove_active_tab(window, cx)),
             Command::FileInfo => {
                 let name = self.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
-                let text = self.editor.read(cx).value().to_string();
-                let message = vim::file_info(name.as_deref(), self.dirty, &text, self.vim_head);
+                let (line, col, lines) = self.cursor_line_col(cx);
+                let message = vim::file_info(name.as_deref(), self.dirty, line, col, lines);
                 self.vim_message = Some(crate::links::display_safe(&message).into());
             }
             Command::ForceQuit => {
@@ -221,6 +221,15 @@ impl MainWindow {
                 self.remove_active_tab(window, cx);
             }
         }
+    }
+
+    /// The cursor's line and column (from 1; the column in characters) and
+    /// the number of lines, from the editor's rope without copying the text.
+    /// In Visual mode, Vim's cursor is the moving end of the selection.
+    pub(super) fn cursor_line_col(&self, cx: &App) -> (usize, usize, usize) {
+        let e = self.editor.read(cx);
+        let visual = self.settings.vim_enabled && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        line_col(e.text(), if visual { self.vim_head } else { e.cursor() })
     }
 
     /// Whether undo should go through Vim's history (Vim on, a document open).
@@ -331,4 +340,34 @@ pub(super) struct VimStatus {
     pub text: SharedString,
     /// On the command line: the part from the cursor on.
     pub command_line_after: Option<SharedString>,
+}
+/// The line and column (from 1; the column in characters) of byte `offset`,
+/// and the number of lines, using the rope's index rather than the text.
+pub(super) fn line_col(rope: &gpui_kit::component::input::Rope, offset: usize) -> (usize, usize, usize) {
+    use gpui_kit::component::input::RopeExt as _;
+    let position = rope.offset_to_position(offset);
+    // A final newline ends the last line; it doesn't start another.
+    let mut lines = rope.lines_len();
+    if lines > 1 && rope.char_at(rope.len().saturating_sub(1)) == Some('\n') {
+        lines -= 1;
+    }
+    (position.line as usize + 1, position.character as usize + 1, lines)
+}
+
+#[cfg(test)]
+mod line_col_tests {
+    use super::line_col;
+    use gpui_kit::component::input::Rope;
+
+    #[test]
+    fn lines_and_character_columns() {
+        let rope = Rope::from("ab\ncafé ✓ x\n");
+        assert_eq!(line_col(&rope, 0), (1, 1, 2));
+        assert_eq!(line_col(&rope, 4), (2, 2, 2), "line 2, after 'c'");
+        // After "café ✓ ": é and ✓ are one column each, though several bytes.
+        let x = "ab\ncafé ✓ ".len();
+        assert_eq!(line_col(&rope, x), (2, 8, 2));
+        assert_eq!(line_col(&Rope::from(""), 0), (1, 1, 1));
+        assert_eq!(line_col(&Rope::from("no newline"), 3).2, 1);
+    }
 }

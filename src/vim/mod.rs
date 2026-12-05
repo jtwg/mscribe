@@ -75,14 +75,14 @@ pub enum Command {
     FileInfo,
 }
 
-/// Ctrl-G's message, as Vim shows it: `"notes.md" [Modified] 120 lines --45%--`.
-pub fn file_info(name: Option<&str>, modified: bool, text: &str, cursor: usize) -> String {
-    let lines = t::line_count(text);
-    let line = t::line_of(text, cursor.min(text.len())) + 1;
+/// Ctrl-G's message, as Vim shows it (with no ruler):
+/// `"notes.md" [Modified] line 54 of 120 --45%-- col 3`. `line` and `col`
+/// count from 1; `col` counts characters.
+pub fn file_info(name: Option<&str>, modified: bool, line: usize, col: usize, lines: usize) -> String {
     let name = name.map_or_else(|| "[No Name]".to_string(), |n| format!("\"{n}\""));
     let modified = if modified { " [Modified]" } else { "" };
-    let plural = if lines == 1 { "line" } else { "lines" };
-    format!("{name}{modified} {lines} {plural} --{}%--", line * 100 / lines.max(1))
+    let lines = lines.max(1);
+    format!("{name}{modified} line {line} of {lines} --{}%-- col {col}", line * 100 / lines)
 }
 
 #[derive(Debug, Default)]
