@@ -99,8 +99,8 @@ pub struct MainWindow {
     editor: Entity<EditorState>,
     themes: ThemeStore,
     palette: Option<MarkdownPalette>,
-    /// A short message for the status bar, e.g. a save error.
-    status: Option<SharedString>,
+    /// A short message for the status bar: information, or an error.
+    status: Option<Status>,
     focus_handle: FocusHandle,
     vim: Vim,
     /// Vim's cursor in Visual modes, where the editor's caret sits at the
@@ -226,10 +226,8 @@ impl MainWindow {
             }
             // An app or installer is a folder too, but never a sidebar folder.
             if library::is_package(&path) {
-                self.status = Some(
-                    links::display_safe(&format!("{} is an app or package, not a folder of notes", path.display()))
-                        .into(),
-                );
+                self.status =
+                    Some(Status::error(format!("{} is an app or package, not a folder of notes", path.display())));
                 continue;
             }
             self.expanded.insert(path.clone());
@@ -348,7 +346,7 @@ impl MainWindow {
             }
             Err(why) => {
                 self.pending_anchor = None;
-                self.status = Some(links::display_safe(&format!("Couldn't open {}: {why}", path.display())).into());
+                self.status = Some(Status::error(format!("Couldn't open {}: {why}", path.display())));
             }
         }
         cx.notify();
@@ -446,10 +444,8 @@ impl MainWindow {
             }
             DiskAction::Reload(text) => {
                 self.apply_disk_text(text, window, cx);
-                self.status = Some(
-                    links::display_safe(&format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app"))
-                        .into(),
-                );
+                self.status =
+                    Some(Status::info(format!("Reloaded \u{201c}{name}\u{201d}: it was changed by another app")));
             }
             DiskAction::Conflict(text) => self.disk_notice = Some(DiskNotice::Changed(text)),
             DiskAction::Deleted => {
@@ -626,13 +622,10 @@ impl MainWindow {
                         if risk_now == FileRisk::Ask && resolved_now == resolved {
                             cx.open_with_system(&resolved);
                         } else {
-                            this.status = Some(
-                                links::display_safe(&format!(
-                                    "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",
-                                    path.display()
-                                ))
-                                .into(),
-                            );
+                            this.status = Some(Status::error(format!(
+                                "Not opened: \u{201c}{}\u{201d} changed after you clicked the link",
+                                path.display()
+                            )));
                             cx.notify();
                         }
                     },
@@ -660,7 +653,7 @@ impl MainWindow {
                 });
             }
             LinkTarget::Missing(path) => {
-                self.status = Some(links::display_safe(&format!("Link target not found: {}", path.display())).into());
+                self.status = Some(Status::error(format!("Link target not found: {}", path.display())));
                 cx.notify();
             }
         }
@@ -706,8 +699,7 @@ impl MainWindow {
     fn jump_to_anchor(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value();
         let Some(offset) = links::find_heading(&text, anchor) else {
-            self.status =
-                Some(links::display_safe(&format!("No heading \u{201c}{anchor}\u{201d} in this document")).into());
+            self.status = Some(Status::error(format!("No heading \u{201c}{anchor}\u{201d} in this document")));
             cx.notify();
             return;
         };
@@ -793,7 +785,7 @@ impl MainWindow {
                 then(self, window, cx);
             }
             Err(err) => {
-                self.status = Some(links::display_safe(&format!("Couldn't save {}: {err}", path.display())).into());
+                self.status = Some(Status::error(format!("Couldn't save {}: {err}", path.display())));
                 cx.notify();
             }
         }
@@ -911,10 +903,7 @@ impl MainWindow {
                     self.apply_text_settings(cx);
                     return;
                 }
-                Err(err) => {
-                    self.status =
-                        Some(links::display_safe(&format!("Couldn't use theme {}: {err}", t.theme.name)).into())
-                }
+                Err(err) => self.status = Some(Status::error(format!("Couldn't use theme {}: {err}", t.theme.name))),
             }
         }
 
@@ -948,8 +937,10 @@ impl MainWindow {
             this.update_in(cx, |this, window, cx| {
                 let (ok, errors) = this.themes.import(&paths);
                 this.status = Some(match (ok.len(), errors.first()) {
-                    (_, Some(err)) => format!("Imported {} theme(s); {} failed: {err}", ok.len(), errors.len()).into(),
-                    (n, None) => format!("Imported {n} theme(s)").into(),
+                    (_, Some(err)) => {
+                        Status::error(format!("Imported {} theme(s); {} failed: {err}", ok.len(), errors.len()))
+                    }
+                    (n, None) => Status::info(format!("Imported {n} theme(s)")),
                 });
                 if let Some(id) = ok.into_iter().next() {
                     this.set_theme(ThemeChoice::Imported(id), window, cx);
@@ -1020,7 +1011,7 @@ impl MainWindow {
 
     fn save_settings(&mut self) {
         if let Err(err) = self.settings.save() {
-            self.status = Some(format!("Couldn't save settings: {err:#}").into());
+            self.status = Some(Status::error(format!("Couldn't save settings: {err:#}")));
         }
     }
 
@@ -1039,10 +1030,15 @@ impl MainWindow {
             .bg(cx.theme().title_bar)
             .child(
                 Button::new("sidebar")
-                    .label("☰")
+                    // The sidebar symbol Finder, Mail and Notes use.
+                    .icon(gpui_kit::assets::IconName::PanelLeft)
                     .small()
                     .ghost()
-                    .tooltip("Show or hide folders (⌃⌘S)")
+                    .tooltip(if self.settings.sidebar_visible {
+                        "Hide Sidebar (⌃⌘S)"
+                    } else {
+                        "Show Sidebar (⌃⌘S)"
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
             )
             .child(div().flex_1())
@@ -1372,9 +1368,32 @@ impl Render for MainWindow {
                     .child(div().truncate().child(file_label))
                     .when(self.dirty, |d| d.child("Edited"))
                     .child(div().flex_1())
-                    .children(self.status.clone().map(|s| div().text_color(cx.theme().danger).child(s)))
+                    .children(self.status.clone().map(|s| {
+                        // Red only for errors; information in the status bar's normal muted text.
+                        let color = if s.error { cx.theme().danger } else { cx.theme().muted_foreground };
+                        div().text_color(color).child(s.text)
+                    }))
                     .children(theme_note),
             )
+    }
+}
+
+/// A status-bar message. Errors show in red; information doesn't, so a
+/// routine notice ("Imported 1 theme") never looks like a failure.
+#[derive(Clone)]
+pub(crate) struct Status {
+    text: SharedString,
+    error: bool,
+}
+
+impl Status {
+    /// Hidden characters in file names are made visible, as in dialogs.
+    pub(crate) fn info(text: impl AsRef<str>) -> Self {
+        Self { text: links::display_safe(text.as_ref()).into(), error: false }
+    }
+
+    pub(crate) fn error(text: impl AsRef<str>) -> Self {
+        Self { text: links::display_safe(text.as_ref()).into(), error: true }
     }
 }
 

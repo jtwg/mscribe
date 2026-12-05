@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
+
+use crate::app::Status;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -140,7 +142,7 @@ impl MainWindow {
     }
 
     fn report(&mut self, message: String, cx: &mut Context<Self>) {
-        self.status = Some(links::display_safe(&message).into());
+        self.status = Some(Status::error(message));
         cx.notify();
     }
 
