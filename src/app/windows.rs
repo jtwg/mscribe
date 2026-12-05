@@ -117,9 +117,11 @@ pub fn save_session(cx: &mut App) {
     }
     // Bookmarks are kept only for what's needed next time: the sidebar
     // folders and the files that will reopen.
+    // Within the limits on what's reopened, so no bookmark is kept for a
+    // file that won't be.
+    let session = Session { windows }.restorable(|_| true);
     let mut keep: Vec<PathBuf> = crate::settings::Settings::load().folders;
-    keep.extend(windows.iter().flat_map(|w| w.groups.iter()).flat_map(|g| g.tabs.iter()).map(|t| t.file.clone()));
-    let session = Session { windows };
+    keep.extend(session.files().cloned());
     if let Err(err) = session.save() {
         eprintln!("mscribe: couldn't save the open windows: {err}");
     }

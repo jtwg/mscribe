@@ -62,6 +62,10 @@ pub struct SavedTab {
 /// #13).
 pub const MAX_WINDOWS: usize = 20;
 pub const MAX_TABS_PER_WINDOW: usize = 200;
+/// Files in all, so access to them stays well within what macOS lets one
+/// sandboxed app hold at once (about 3,000 when tested; security review
+/// #19), leaving room for files opened during the session.
+pub const MAX_FILES: usize = 1000;
 /// Groups side by side (the window code assumes at most two).
 pub const MAX_GROUPS: usize = 2;
 
@@ -88,6 +92,7 @@ impl Session {
     /// within range.
     pub fn restorable(mut self, exists: impl Fn(&std::path::Path) -> bool) -> Self {
         self.windows.truncate(MAX_WINDOWS);
+        let mut total_room = MAX_FILES;
         for window in &mut self.windows {
             // Extra groups join the last allowed one.
             if window.groups.len() > MAX_GROUPS {
@@ -98,11 +103,13 @@ impl Session {
                 }
                 window.focused_group = window.focused_group.min(MAX_GROUPS - 1);
             }
-            // At most so many tabs in all, keeping the first ones.
-            let mut room = MAX_TABS_PER_WINDOW;
+            // At most so many tabs in the window, and in all, keeping the
+            // first ones.
+            let mut room = MAX_TABS_PER_WINDOW.min(total_room);
             for group in &mut window.groups {
                 group.tabs.truncate(room);
                 room -= group.tabs.len();
+                total_room -= group.tabs.len();
             }
             for group in &mut window.groups {
                 let active_file = group.tabs.get(group.active).map(|t| t.file.clone());
@@ -124,6 +131,13 @@ impl Session {
         }
         self.windows.retain(|w| !w.groups.is_empty());
         self
+    }
+}
+
+impl Session {
+    /// Every file in the session.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.windows.iter().flat_map(|w| w.groups.iter()).flat_map(|g| g.tabs.iter()).map(|t| &t.file)
     }
 }
 
@@ -233,17 +247,24 @@ mod tests {
 
     #[test]
     fn a_damaged_session_is_cut_down_to_size() {
-        use super::{MAX_GROUPS, MAX_TABS_PER_WINDOW, MAX_WINDOWS};
+        use super::{MAX_FILES, MAX_GROUPS, MAX_TABS_PER_WINDOW, MAX_WINDOWS};
         let many_tabs = |n: usize| SavedGroup { active: 0, tabs: (0..n).map(|i| tab(&format!("/{i}.md"))).collect() };
         let windows: Vec<SavedWindow> =
             (0..50).map(|_| window(vec![many_tabs(150), many_tabs(150), many_tabs(10), many_tabs(10)], 3)).collect();
         let s = Session { windows }.restorable(|_| true);
-        assert_eq!(s.windows.len(), MAX_WINDOWS);
+        // 200 tabs a window, so 5 windows reach 1,000 files; the rest are
+        // empty and go.
+        assert_eq!(s.windows.len(), MAX_FILES / MAX_TABS_PER_WINDOW);
+        assert!(s.windows.len() < MAX_WINDOWS);
         for w in &s.windows {
             assert_eq!(w.groups.len(), MAX_GROUPS, "extra groups joined the last");
             assert!(w.focused_group < MAX_GROUPS);
             let tabs: usize = w.groups.iter().map(|g| g.tabs.len()).sum();
             assert_eq!(tabs, MAX_TABS_PER_WINDOW);
         }
+        assert_eq!(s.files().count(), MAX_FILES);
+        // Fewer, smaller windows: all kept, up to the window limit.
+        let small: Vec<SavedWindow> = (0..50).map(|_| window(vec![many_tabs(3)], 0)).collect();
+        assert_eq!(Session { windows: small }.restorable(|_| true).windows.len(), MAX_WINDOWS);
     }
 }

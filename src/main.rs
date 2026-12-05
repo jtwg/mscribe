@@ -59,14 +59,16 @@ fn paths_from_urls(urls: Vec<String>) -> Vec<std::path::PathBuf> {
 fn open_from_finder(paths: Vec<std::path::PathBuf>, cx: &mut App) {
     let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
     let file = files.into_iter().find(|p| p.is_file());
+    // With no window open, the file opens in a new one.
+    let mut opened_here = false;
     if app::front_window(cx).is_none() {
         app::open_window(file.clone(), false, cx);
         if folders.is_empty() {
             return;
         }
+        opened_here = true;
     }
     let Some((handle, view)) = app::front_window(cx) else { return };
-    let opened_here = file.is_some() && cx.windows().len() == 1;
     handle
         .update(cx, |_, window, cx| {
             window.activate_window();
@@ -74,7 +76,7 @@ fn open_from_finder(paths: Vec<std::path::PathBuf>, cx: &mut App) {
                 if !folders.is_empty() {
                     this.add_folder_paths(folders, cx);
                 }
-                // A new tab, unless this one is empty.
+                // Otherwise, in a new tab of the front window.
                 if let Some(file) = file.filter(|_| !opened_here) {
                     this.open_in_new_tab(file, window, cx);
                 }
@@ -160,7 +162,11 @@ fn main() {
 
         // First, access to the folders and files the user chose before (the
         // App Sandbox forgets it at quit); follow any that moved.
-        follow_moves(access::restore(cx));
+        let mut wanted: std::collections::BTreeSet<_> = settings::Settings::load().folders.into_iter().collect();
+        if let Some(session) = session::Session::load() {
+            wanted.extend(session.restorable(|_| true).files().cloned());
+        }
+        follow_moves(access::restore(&wanted, cx));
         // Every window and tab from last time, else one window with the last
         // file. A file named on the command line opens on top.
         if app::restore_session(cx) {

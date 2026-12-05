@@ -17,7 +17,7 @@
 //! Outside the sandbox (building from source) all this is harmless: the
 //! bookmarks work, they just aren't needed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -121,14 +121,18 @@ pub fn in_trash(path: &Path) -> bool {
     path.components().any(|c| matches!(c.as_os_str().to_str(), Some(".Trash" | ".Trashes")))
 }
 
-/// At launch, before any window: regain access to everything bookmarked.
-/// Returns the paths that were renamed or moved since (old, new), so the
-/// sidebar and the session can follow them.
-pub fn restore(cx: &mut App) -> Vec<(PathBuf, PathBuf)> {
+/// At launch, before any window: regain access to what's `wanted` (the
+/// sidebar folders and the files that will reopen) and forget the other
+/// bookmarks, left from a session that didn't quit cleanly. Returns the
+/// paths that were renamed or moved since (old, new), so the sidebar and
+/// the session can follow them.
+pub fn restore(wanted: &BTreeSet<PathBuf>, cx: &mut App) -> Vec<(PathBuf, PathBuf)> {
     let mut store = AccessStore::default();
     let mut moved = Vec::new();
-    let mut changed = false;
-    let saved = load();
+    let mut saved = load();
+    let before = saved.len();
+    saved.retain(|p, _| wanted.contains(p));
+    let mut changed = saved.len() != before;
     let located = locate_all(&saved, LOCATE_WAIT);
     for (path, bookmark) in saved {
         let Some(location) = located.get(&path) else {
@@ -156,7 +160,8 @@ pub fn restore(cx: &mut App) -> Vec<(PathBuf, PathBuf)> {
                 store.active.push(access);
             }
             // Not allowed now: keep it, in case it is next time.
-            Err(_) => {
+            Err(err) => {
+                eprintln!("mscribe: no access to {} now: {err}", path.display());
                 store.bookmarks.insert(path, bookmark);
             }
         }
@@ -164,6 +169,7 @@ pub fn restore(cx: &mut App) -> Vec<(PathBuf, PathBuf)> {
     if changed {
         save(&store.bookmarks);
     }
+    eprintln!("mscribe: access regained to {} of {} bookmarked items", store.active.len(), store.bookmarks.len());
     cx.set_global(store);
     moved
 }
