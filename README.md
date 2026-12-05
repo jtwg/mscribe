@@ -7,9 +7,12 @@ A Markdown reader and editor for macOS.
   config files), and you can create, rename, duplicate, move and trash files there.
 - **Read wide content comfortably.** Choose a readable, wide or full reading width;
   tables that are still too wide scroll sideways, or open in their own window.
-- **Edit your way.** Source and preview side by side, or switch between them in one view.
-  Optional Vim keys, including search and replace (`:%s/…/…/g`). Syntax
-  highlighting for code in 35 languages, in the editor and in fenced code blocks.
+- **Edit your way.** Source and preview side by side, scrolling together, or switch
+  between them in one view. Optional Vim keys, including search and replace
+  (`:%s/…/…/g`). Syntax highlighting for code in 35 languages, in the editor and in
+  fenced code blocks.
+- **Find anything.** ⌘F finds in the source and the rendered text at once, with
+  match case, whole word and regular expressions; ⌘G and ⇧⌘G step through matches.
 - **Make it yours.** Settings (⌘,) for text size, reading and code fonts, and line
   spacing. Menus and shortcuts follow macOS conventions.
 - **Bring your colors.** Built-in light and dark themes, and you can import
@@ -77,6 +80,9 @@ opens a file), and `cargo test` runs the tests. Run these from inside the cloned
 folder, so the pinned Rust version is used. Run `cargo fmt` before committing;
 `rustfmt.toml` sets the code style.
 
+`vendor/gpui-base` is a lightly patched copy of one GPUI Kit crate, which Split
+view's scroll sync needs; `vendor/README.md` explains the change.
+
 ## Themes
 
 mscribe can take its colors from a macOS Terminal theme. In **Settings → Appearance**,
@@ -110,8 +116,9 @@ and research are all fine. Each release automatically becomes available under th
 The supported, signed build will be available on the Mac App Store.
 
 mscribe uses third-party libraries under their own licenses, including GPUI Kit
-and GPUI (Apache-2.0) and the Tree-sitter grammars used for syntax highlighting
-(MIT or Apache-2.0).
+and GPUI (Apache-2.0; one GPUI Kit crate is included, with a small change, in
+`vendor/`), Lucide icons (ISC) and the Tree-sitter grammars used for syntax
+highlighting (MIT or Apache-2.0).
 
 ## Contributing
 
