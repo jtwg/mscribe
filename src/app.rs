@@ -6,6 +6,7 @@ mod menus;
 mod review;
 mod scroll_sync;
 mod sidebar;
+mod tabs;
 mod vim_adapter;
 mod windows;
 
@@ -22,7 +23,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecorationCollection, Redo, Undo};
+use gpui_kit::component::input::{Editor, EditorState, RangeDecorationCollection, Redo, Undo};
 use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -143,6 +144,13 @@ pub struct MainWindow {
     reading_family: SharedString,
     mono_family: SharedString,
     subscriptions: Vec<Subscription>,
+    /// The current document's editor subscriptions (they move with it
+    /// between tabs).
+    doc_subscriptions: Vec<Subscription>,
+    /// The window's tabs, in order: `None` is the active one, whose document
+    /// is in the fields above; the others are parked.
+    tabs: Vec<Option<tabs::Doc>>,
+    active_tab: usize,
 }
 
 impl MainWindow {
@@ -152,22 +160,8 @@ impl MainWindow {
     /// launch; not for File › New Window).
     pub fn new(open: Option<PathBuf>, restore_last: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("markdown")
-                .soft_wrap(settings.wrap_lines)
-                .line_number(settings.show_line_numbers)
-        });
-        let preview = cx.new(|cx| TextViewState::markdown("", cx));
-        let mut subs = vec![cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::Change = event {
-                this.sync_text_changed();
-                this.sync_preview(cx);
-                this.update_dirty(window, cx);
-            }
-        })];
-        // Keyboard scrolling in the editor (paging, moving the cursor).
-        subs.push(cx.observe_in(&editor, window, |this, _, window, cx| this.editor_maybe_scrolled(window, cx)));
+        let (editor, preview, doc_subscriptions) = tabs::new_editor(&settings, window, cx);
+        let mut subs = Vec::new();
         subs.push(cx.observe_window_activation(window, |this, window, cx| this.became_active(window, cx)));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == ThemeChoice::System {
@@ -211,6 +205,9 @@ impl MainWindow {
             reading_family: fonts::SYSTEM_FONT.into(),
             mono_family: fonts::DEFAULT_MONO.into(),
             subscriptions: subs,
+            doc_subscriptions,
+            tabs: vec![None],
+            active_tab: 0,
         };
         this.install_vim(window, cx);
         this.refresh_menus(cx);
@@ -328,11 +325,16 @@ impl MainWindow {
     }
 
     /// Open `path`, first asking about unsaved changes.
+    /// Open `path` here: in the tab already showing it, else in this tab,
+    /// or in a new tab if this one has unsaved changes.
     pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file.as_ref() == Some(&path) {
-            return;
+        if let Some(ix) = self.tab_with_file(&path) {
+            self.activate_tab(ix, window, cx);
+        } else if self.dirty {
+            self.open_in_new_tab(path, window, cx);
+        } else {
+            self.load_file(path, window, cx);
         }
-        self.confirm_discard(window, cx, move |this, window, cx| this.load_file(path, window, cx));
     }
 
     fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -455,9 +457,16 @@ impl MainWindow {
                 paths.iter().any(|p| *p == file || Some(p) == canonical.as_ref())
             }
         };
-        if !touched {
-            return;
+        if touched {
+            self.check_disk(window, cx);
         }
+    }
+
+    /// Compare the open file with what's on disk now, and act on any change
+    /// another app made (also when a tab comes back to the front, since only
+    /// the active tab's file is watched).
+    fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file.clone() else { return };
         let on_disk = std::fs::read_to_string(&file).ok();
         let editor = self.editor.read(cx).value().to_string();
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -884,11 +893,11 @@ impl MainWindow {
         let view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(view) = view.upgrade() else { return true };
-            if !view.read(cx).dirty {
+            if !view.read(cx).any_dirty() {
                 return true;
             }
             view.update(cx, |this, cx| {
-                this.confirm_discard(window, cx, |_, window, _| window.remove_window());
+                this.confirm_discard_all(window, cx, Box::new(|_, window, _| window.remove_window()));
             });
             false
         });
@@ -1309,10 +1318,18 @@ impl Render for MainWindow {
                     .into_any_element(),
             }
         };
-        // The find bar sits above the document, in every view.
-        let body: AnyElement = match self.render_find_bar(cx) {
-            Some(bar) => v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body)).into_any_element(),
-            None => body,
+        // The tab bar, then the find bar, above the document.
+        let tab_bar = self.render_tab_bar(cx);
+        let find_bar = self.render_find_bar(cx);
+        let body: AnyElement = if tab_bar.is_some() || find_bar.is_some() {
+            v_flex()
+                .size_full()
+                .children(tab_bar)
+                .children(find_bar)
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element()
+        } else {
+            body
         };
 
         let file_label = match &self.file {
@@ -1388,8 +1405,13 @@ impl Render for MainWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.confirm_discard(window, cx, |_, window, _| window.remove_window());
+                this.confirm_discard_all(window, cx, Box::new(|_, window, _| window.remove_window()));
             }))
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::show_next_tab))
+            .on_action(cx.listener(Self::show_previous_tab))
+            .on_action(cx.listener(Self::move_tab_to_new_window))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

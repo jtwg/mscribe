@@ -407,6 +407,18 @@ impl MainWindow {
         // could run a command when pasted into some shells.
         let copyable = !path.to_string_lossy().chars().any(char::is_control);
 
+        // A file: where to open it.
+        let menu = if is_folder {
+            menu
+        } else {
+            let (p1, p2) = (path.clone(), path.clone());
+            menu.item(item(
+                "Open in New Tab",
+                Box::new(move |this, window, cx| this.open_in_new_tab(p1.clone(), window, cx)),
+            ))
+            .item(item("Open in New Window", Box::new(move |this, _, cx| this.open_in_new_window(p2.clone(), cx))))
+            .separator()
+        };
         let mut menu = menu
             .item(item("New File", {
                 let dir = dir.clone();
@@ -536,9 +548,14 @@ impl MainWindow {
                 .when(is_current, |d| d.bg(active_bg))
                 .when(!is_current, |d| d.hover(|s| s.bg(hover_bg)))
                 .cursor_pointer()
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.click_row(path.clone(), kind.clone(), window, cx)),
-                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // ⌘-click opens a file in a new tab.
+                    if kind == NodeKind::File && event.modifiers().platform {
+                        this.open_in_new_tab(path.clone(), window, cx);
+                    } else {
+                        this.click_row(path.clone(), kind.clone(), window, cx);
+                    }
+                }))
                 .context_menu(move |menu, _, cx| match view.upgrade() {
                     Some(view) => view.read(cx).context_menu(target.clone(), menu),
                     None => menu,

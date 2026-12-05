@@ -7,6 +7,7 @@ use gpui_kit::*;
 use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::review::CompareWithSaved;
+use super::tabs::{CloseTab, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab};
 use super::windows::NewWindow;
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
@@ -47,7 +48,15 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", AddFolder, None),
         KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
+        // With tabs, ⌘W closes the tab (the window with its last tab) and
+        // ⇧⌘W the window, as in Safari and Finder.
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-shift-]", ShowNextTab, None),
+        KeyBinding::new("cmd-shift-[", ShowPreviousTab, None),
+        KeyBinding::new("ctrl-tab", ShowNextTab, None),
+        KeyBinding::new("ctrl-shift-tab", ShowPreviousTab, None),
         KeyBinding::new("cmd-=", Bigger, None),
         KeyBinding::new("cmd-+", Bigger, None),
         KeyBinding::new("cmd--", Smaller, None),
@@ -104,11 +113,13 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("Quit mscribe", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Tab", NewTab),
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
             MenuItem::action("Add Folder…", AddFolder),
             MenuItem::separator(),
-            MenuItem::action("Close", CloseWindow),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Close Window", CloseWindow),
             MenuItem::action("Save", Save),
             MenuItem::action("Duplicate", DuplicateDocument),
             MenuItem::action("Rename…", RenameDocument),
@@ -167,6 +178,10 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
             MenuItem::separator(),
+            MenuItem::action("Show Previous Tab", ShowPreviousTab),
+            MenuItem::action("Show Next Tab", ShowNextTab),
+            MenuItem::action("Move Tab to New Window", MoveTabToNewWindow),
+            MenuItem::separator(),
             MenuItem::action("Bring All to Front", BringAllToFront),
         ]),
         Menu::new("Help").items([
@@ -185,7 +200,9 @@ const REPO: &str = "https://github.com/jtwg/mscribe";
 /// changes.
 pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &HideApp, cx| cx.hide());
-    cx.on_action(|_: &NewWindow, cx| super::windows::open_window(None, false, cx));
+    cx.on_action(|_: &NewWindow, cx| {
+        super::windows::open_window(None, false, cx);
+    });
     // With no document window to handle it (all closed), Quit still works.
     cx.on_action(|_: &Quit, cx| super::windows::quit_all(cx));
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -206,6 +223,8 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| with_front_window(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| with_front_window(cx, |window, _| window.toggle_fullscreen()));
     cx.on_action(|_: &CloseWindow, cx| with_front_window(cx, |window, _| window.remove_window()));
+    // Settings and pop-out tables have no tabs: ⌘W closes them.
+    cx.on_action(|_: &CloseTab, cx| with_front_window(cx, |window, _| window.remove_window()));
 }
 
 /// Run `f` on the frontmost mscribe window, if there is one.

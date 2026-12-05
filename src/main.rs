@@ -72,8 +72,9 @@ fn open_from_finder(paths: Vec<std::path::PathBuf>, cx: &mut App) {
                 if !folders.is_empty() {
                     this.add_folder_paths(folders, cx);
                 }
+                // A new tab, unless this one is empty.
                 if let Some(file) = file.filter(|_| !opened_here) {
-                    this.open_path(file, window, cx);
+                    this.open_in_new_tab(file, window, cx);
                 }
             })
             .ok();

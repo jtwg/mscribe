@@ -240,15 +240,11 @@ impl MainWindow {
         let (path, source) = (file.path.clone(), line.source.clone());
         self.files_search.selected = Some((path.clone(), l));
         let (query, options) = (self.files_search.query.clone(), self.files_search.options);
+        // Like a sidebar click: the tab already showing it, else this tab, or
+        // a new tab if this one has unsaved changes.
+        self.open_path(path.clone(), window, cx);
         if self.file.as_ref() == Some(&path) {
             self.find_at(query, options, source, window, cx);
-        } else {
-            self.confirm_discard(window, cx, move |this, window, cx| {
-                this.load_file(path.clone(), window, cx);
-                if this.file.as_ref() == Some(&path) {
-                    this.find_at(query, options, source, window, cx);
-                }
-            });
         }
         cx.notify();
     }

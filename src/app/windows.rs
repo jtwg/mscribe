@@ -43,7 +43,12 @@ fn register(handle: AnyWindowHandle, view: WeakEntity<MainWindow>, cx: &mut App)
 
 /// Open a document window: on `open`, else (at launch) the last file, else
 /// empty. New windows are offset from the front one, as macOS cascades them.
-pub fn open_window(open: Option<PathBuf>, restore_last: bool, cx: &mut App) {
+/// Returns the new window.
+pub fn open_window(
+    open: Option<PathBuf>,
+    restore_last: bool,
+    cx: &mut App,
+) -> Option<(AnyWindowHandle, WeakEntity<MainWindow>)> {
     let bounds = front(cx)
         .and_then(|(h, _)| h.update(cx, |_, window, _| window.bounds()).ok())
         .map(|b| Bounds::new(b.origin + point(px(24.), px(24.)), b.size))
@@ -55,14 +60,20 @@ pub fn open_window(open: Option<PathBuf>, restore_last: bool, cx: &mut App) {
     };
     match gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(open, restore_last, window, cx)))
     {
-        Ok((handle, view)) => register(handle, view.downgrade(), cx),
-        Err(err) => eprintln!("mscribe: could not open a window: {err:#}"),
+        Ok((handle, view)) => {
+            register(handle, view.downgrade(), cx);
+            Some((handle, view.downgrade()))
+        }
+        Err(err) => {
+            eprintln!("mscribe: could not open a window: {err:#}");
+            None
+        }
     }
 }
 
 /// Quit, asking about unsaved changes window by window; Cancel stops.
 pub fn quit_all(cx: &mut App) {
-    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).dirty));
+    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).any_dirty()));
     let Some((handle, view)) = next else {
         cx.quit();
         return;
@@ -71,7 +82,7 @@ pub fn quit_all(cx: &mut App) {
         .update(cx, |_, window, cx| {
             window.activate_window();
             view.update(cx, |this, cx| {
-                this.confirm_discard(window, cx, |_, _, cx| cx.defer(quit_all));
+                this.confirm_discard_all(window, cx, Box::new(|_, _, cx| cx.defer(quit_all)));
             })
             .ok();
         })

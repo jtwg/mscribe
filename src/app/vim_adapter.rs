@@ -106,9 +106,6 @@ impl MainWindow {
             }
         });
         self.subscriptions.push(sub);
-        // Mouse clicks and other editor-side moves: keep the block cursor in step.
-        let sub = cx.observe(&self.editor, |this, _, cx| this.sync_vim_cursor(cx));
-        self.subscriptions.push(sub);
         self.apply_vim_mode(cx);
     }
 
@@ -263,7 +260,7 @@ impl MainWindow {
     }
 
     /// Draw (or clear) the Normal-mode block cursor where the editor's cursor is.
-    fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let want = (self.settings.vim_enabled && self.vim.mode == Mode::Normal).then(|| {
             let text = editor.value();
