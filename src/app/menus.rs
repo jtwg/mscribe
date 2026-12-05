@@ -4,6 +4,7 @@
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
+use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
 
@@ -53,6 +54,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("alt-cmd-f", FindAndReplace, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new("cmd-e", UseSelectionForFind, None),
     ]
 }
 
@@ -101,6 +107,15 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("Find").items([
+                MenuItem::action("Find…", Find),
+                MenuItem::action("Find and Replace…", FindAndReplace),
+                MenuItem::action("Find Next", FindNext),
+                MenuItem::action("Find Previous", FindPrevious),
+                MenuItem::separator(),
+                MenuItem::action("Use Selection for Find", UseSelectionForFind),
+            ])),
         ]),
         Menu::new("Format").items([MenuItem::submenu(Menu::new("Font").items([
             MenuItem::action("Bigger", Bigger),
