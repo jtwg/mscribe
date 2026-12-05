@@ -25,8 +25,7 @@ actions!(
     [NewTab, CloseTab, ShowNextTab, ShowPreviousTab, MoveTabToNewWindow, SplitRight, FocusLeftSide, FocusRightSide]
 );
 
-/// At most this many groups side by side.
-const MAX_GROUPS: usize = 2;
+use crate::session::MAX_GROUPS;
 
 /// What to do once every document has been asked about unsaved changes.
 pub(super) type WindowThen = Box<dyn FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>;
@@ -139,6 +138,15 @@ impl MainWindow {
                 self.open_path_at(path.clone(), anchor.clone(), window, cx);
             }
             DocEvent::Close => self.remove_doc(doc.entity_id(), window, cx),
+            // A file from last time that's gone: its tab goes, unless it's the
+            // window's last, which stays as an empty document.
+            DocEvent::Gone => {
+                if self.all_docs().count() > 1 {
+                    self.remove_doc(doc.entity_id(), window, cx);
+                } else {
+                    doc.update(cx, |d, cx| d.clear_document(window, cx));
+                }
+            }
             DocEvent::FocusSide(side) => self.focus_side(*side, window, cx),
             DocEvent::SplitRight => self.split_right(&SplitRight, window, cx),
             DocEvent::ViewChanged => {

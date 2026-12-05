@@ -365,7 +365,15 @@ impl MainWindow {
     /// Watch every sidebar folder, and the folder of each open document that
     /// isn't inside one of them.
     pub(super) fn refresh_watches(&mut self, cx: &App) {
-        let files: Vec<PathBuf> = self.all_docs().filter_map(|d| d.read(cx).file.clone()).collect();
+        // Documents still opening may be on an unreachable server: don't
+        // touch their folders from the main thread.
+        let files: Vec<PathBuf> = self
+            .all_docs()
+            .filter_map(|d| {
+                let d = d.read(cx);
+                if d.loading { None } else { d.file.clone() }
+            })
+            .collect();
         let Some(watcher) = self.watcher.as_mut() else { return };
         let mut wanted: std::collections::HashMap<PathBuf, bool> =
             self.folders.iter().filter(|f| f.path.is_dir()).map(|f| (f.path.clone(), true)).collect();

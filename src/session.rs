@@ -57,6 +57,14 @@ pub struct SavedTab {
     pub width: ReadingWidth,
 }
 
+/// Limits on what's restored, so a damaged or hand-edited session file
+/// can't ask for something unreasonable at every launch (security review
+/// #13).
+pub const MAX_WINDOWS: usize = 20;
+pub const MAX_TABS_PER_WINDOW: usize = 200;
+/// Groups side by side (the window code assumes at most two).
+pub const MAX_GROUPS: usize = 2;
+
 fn path() -> PathBuf {
     app_dir().join("session.json")
 }
@@ -76,9 +84,26 @@ impl Session {
     }
 
     /// Only what can be reopened: tabs whose files still exist, groups with
-    /// any, windows with any. Indices are kept within range.
+    /// any, windows with any, within the limits above. Indices are kept
+    /// within range.
     pub fn restorable(mut self, exists: impl Fn(&std::path::Path) -> bool) -> Self {
+        self.windows.truncate(MAX_WINDOWS);
         for window in &mut self.windows {
+            // Extra groups join the last allowed one.
+            if window.groups.len() > MAX_GROUPS {
+                let extra: Vec<SavedGroup> = window.groups.drain(MAX_GROUPS..).collect();
+                let last = &mut window.groups[MAX_GROUPS - 1];
+                for group in extra {
+                    last.tabs.extend(group.tabs);
+                }
+                window.focused_group = window.focused_group.min(MAX_GROUPS - 1);
+            }
+            // At most so many tabs in all, keeping the first ones.
+            let mut room = MAX_TABS_PER_WINDOW;
+            for group in &mut window.groups {
+                group.tabs.truncate(room);
+                room -= group.tabs.len();
+            }
             for group in &mut window.groups {
                 let active_file = group.tabs.get(group.active).map(|t| t.file.clone());
                 group.tabs.retain(|t| exists(&t.file));
@@ -103,21 +128,24 @@ impl Session {
 }
 
 impl SavedBounds {
-    /// These bounds if most of the window (its title bar, at least) is on
-    /// one of the `screens` (x, y, width, height); otherwise `None`, and the
-    /// window is placed afresh.
+    /// These bounds, fitted to the screen (x, y, width, height) its title
+    /// bar is on, if it's on one of `screens`; otherwise `None`, and the
+    /// window is placed afresh. A window saved on a big external display
+    /// shrinks to fit a laptop's screen.
     pub fn on_screen(self, screens: &[(f32, f32, f32, f32)]) -> Option<Self> {
-        if self.width < 200. || self.height < 150. {
+        if !(self.width >= 200. && self.height >= 150. && self.x.is_finite() && self.y.is_finite()) {
             return None;
         }
-        let visible = screens.iter().any(|&(sx, sy, sw, sh)| {
+        let &(sx, sy, sw, sh) = screens.iter().find(|&&(sx, sy, sw, sh)| {
             // The top 40 points (the title bar), at least 100 points of it.
             let left = self.x.max(sx);
             let right = (self.x + self.width).min(sx + sw);
             let top_visible = self.y >= sy && self.y + 40. <= sy + sh;
             top_visible && right - left >= 100.
-        });
-        visible.then_some(self)
+        })?;
+        let width = self.width.min(sw);
+        let height = self.height.min(sh);
+        Some(Self { x: self.x.min(sx + sw - width).max(sx), y: self.y.min(sy + sh - height).max(sy), width, height })
     }
 }
 
@@ -190,5 +218,32 @@ mod tests {
         // Absurdly small.
         let tiny = SavedBounds { x: 10., y: 10., width: 50., height: 50. };
         assert_eq!(tiny.on_screen(&screens), None);
+    }
+
+    #[test]
+    fn frames_are_fitted_to_their_screen() {
+        let screens = [(0., 0., 1440., 900.)];
+        let huge = SavedBounds { x: 100., y: 50., width: 1e9, height: 1e9 };
+        let fitted = huge.on_screen(&screens).unwrap();
+        assert_eq!((fitted.width, fitted.height), (1440., 900.));
+        assert_eq!((fitted.x, fitted.y), (0., 0.), "moved to stay on screen");
+        let nan = SavedBounds { x: f32::NAN, y: 0., width: 800., height: 600. };
+        assert_eq!(nan.on_screen(&screens), None);
+    }
+
+    #[test]
+    fn a_damaged_session_is_cut_down_to_size() {
+        use super::{MAX_GROUPS, MAX_TABS_PER_WINDOW, MAX_WINDOWS};
+        let many_tabs = |n: usize| SavedGroup { active: 0, tabs: (0..n).map(|i| tab(&format!("/{i}.md"))).collect() };
+        let windows: Vec<SavedWindow> =
+            (0..50).map(|_| window(vec![many_tabs(150), many_tabs(150), many_tabs(10), many_tabs(10)], 3)).collect();
+        let s = Session { windows }.restorable(|_| true);
+        assert_eq!(s.windows.len(), MAX_WINDOWS);
+        for w in &s.windows {
+            assert_eq!(w.groups.len(), MAX_GROUPS, "extra groups joined the last");
+            assert!(w.focused_group < MAX_GROUPS);
+            let tabs: usize = w.groups.iter().map(|g| g.tabs.len()).sum();
+            assert_eq!(tabs, MAX_TABS_PER_WINDOW);
+        }
     }
 }

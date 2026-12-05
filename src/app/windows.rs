@@ -124,7 +124,9 @@ pub fn save_session(cx: &mut App) {
 /// Reopen the windows open when mscribe last quit. Returns whether any were.
 pub fn restore_session(cx: &mut App) -> bool {
     let Some(session) = Session::load() else { return false };
-    let session = session.restorable(|p| p.is_file());
+    // Files are checked as their tabs open, in the background, never here:
+    // one on an unreachable server could hang the launch.
+    let session = session.restorable(|_| true);
     if session.windows.is_empty() {
         return false;
     }
@@ -209,7 +211,7 @@ impl MainWindow {
                 doc.update(cx, |d, cx| {
                     d.settings.layout = layout;
                     d.settings.width = width;
-                    d.open(file, None, window, cx);
+                    d.open_in_background(file, window, cx);
                 });
                 tabs.push(doc);
             }

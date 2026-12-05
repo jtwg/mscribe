@@ -414,3 +414,47 @@ fn windows_are_restored_as_they_were(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Security review #12: restored files load in the background. Their tabs
+/// show at once, can't be saved over while opening, and a file that's gone
+/// drops out.
+#[gpui_kit::test]
+fn restored_files_load_in_the_background(cx: &mut TestAppContext) {
+    use crate::session::{SavedBounds, SavedGroup, SavedTab, SavedWindow, WindowState};
+    use crate::settings::ReadingWidth;
+    let dir = temp_dir("background");
+    let here = dir.join("here.md");
+    std::fs::write(&here, "# Here").unwrap();
+    let gone = dir.join("gone.md");
+    let tab = |file: &std::path::Path| SavedTab {
+        file: file.to_path_buf(),
+        layout: Layout::Split,
+        width: ReadingWidth::Readable,
+    };
+    let saved = SavedWindow {
+        bounds: SavedBounds { x: 0., y: 0., width: 1000., height: 700. },
+        state: WindowState::Windowed,
+        sidebar_visible: true,
+        focused_group: 0,
+        groups: vec![SavedGroup { active: 0, tabs: vec![tab(&here), tab(&gone)] }],
+    };
+    let (view, cx) = window(cx);
+    view.update_in(cx, move |this, window, cx| this.restore(&saved, window, cx));
+    // At once: both tabs, still opening, and nothing can be saved over them.
+    assert_eq!(tab_counts(&view, cx), vec![2]);
+    let first = front(&view, cx);
+    first.update_in(cx, |d, window, cx| {
+        assert!(d.loading);
+        assert!(!d.dirty, "an opening document has no unsaved changes");
+        d.save_then(window, cx, |_, _, _| panic!("must not save while opening"));
+    });
+    assert_eq!(std::fs::read_to_string(&here).unwrap(), "# Here", "not written over");
+    // Then: the file arrives, and the missing one's tab goes.
+    cx.run_until_parked();
+    assert_eq!(tab_counts(&view, cx), vec![1]);
+    first.read_with(cx, |d, cx| {
+        assert!(!d.loading);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "# Here");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

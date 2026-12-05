@@ -45,6 +45,8 @@ pub(super) enum DocEvent {
     /// Its view (Edit, Split, Read) or reading width changed: the window
     /// remembers it for new documents.
     ViewChanged,
+    /// The file it was opening (from the last session) no longer exists.
+    Gone,
     /// Vim's Ctrl-W: move to another side of the split window.
     FocusSide(crate::vim::Side),
     /// Vim's Ctrl-W v: split the window.
@@ -68,6 +70,8 @@ pub(super) struct DocView {
     pub(super) pending_anchor: Option<String>,
     /// The open file isn't Markdown: shown in the editor only.
     pub(super) plain_text: bool,
+    /// Its file is being read in the background.
+    pub(super) loading: bool,
     pub(super) vim: Vim,
     /// Vim's cursor in Visual modes, where the editor's caret sits at the
     /// selection edge instead.
@@ -151,6 +155,7 @@ impl DocView {
             preview_scroll: ScrollHandle::new(),
             pending_anchor: None,
             plain_text: false,
+            loading: false,
             vim: super::vim_adapter::new_vim(),
             vim_head: 0,
             vim_message: None,
@@ -281,7 +286,57 @@ impl DocView {
     }
 
     pub(super) fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match library::read_text(&path) {
+        let read = library::read_text(&path);
+        self.apply_loaded(path, read, window, cx);
+    }
+
+    /// Open `path` without blocking the window: its tab shows "Opening…"
+    /// while the file is checked and read in the background (at launch, a
+    /// file on an unreachable server could otherwise hang mscribe: security
+    /// review #12). A file that no longer exists is reported with
+    /// `DocEvent::Gone`.
+    pub(super) fn open_in_background(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.file = Some(path.clone());
+        self.loading = true;
+        self.plain_text = !library::is_markdown(&path);
+        cx.emit(DocEvent::Changed);
+        cx.notify();
+        let read = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { path.is_file().then(|| library::read_text(&path)) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            this.update_in(cx, |this, window, cx| {
+                // Something else was opened here meanwhile.
+                if !this.loading || this.file.as_ref() != Some(&path) {
+                    return;
+                }
+                this.loading = false;
+                match read {
+                    Some(read) => this.apply_loaded(path, read, window, cx),
+                    None => {
+                        this.file = None;
+                        cx.emit(DocEvent::Gone);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Show a file's text that has been read.
+    fn apply_loaded(
+        &mut self,
+        path: PathBuf,
+        read: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        match read {
             Ok(text) => {
                 // Markdown gets the preview; other text files open editor-only.
                 self.plain_text = !library::is_markdown(&path);
@@ -322,6 +377,10 @@ impl DocView {
     /// Recompute whether there are unsaved changes: the editor's text
     /// differs from the file on disk (or a new document has any text).
     pub(super) fn update_dirty(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Still opening: the (empty) editor isn't the document yet.
+        if self.loading {
+            return;
+        }
         let text = self.editor.read(cx).value();
         let dirty = match &self.disk_text {
             Some(disk) => text.as_ref() != disk.as_str(),
@@ -339,6 +398,9 @@ impl DocView {
     /// when the watcher reports a change, and when a document comes to the
     /// front.
     pub(super) fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
         let Some(file) = self.file.clone() else { return };
         let on_disk = std::fs::read_to_string(&file).ok();
         let editor = self.editor.read(cx).value().to_string();
@@ -686,6 +748,13 @@ impl DocView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        // Never write the empty editor of a document still opening over
+        // its file.
+        if self.loading {
+            self.status = Some(Status::error("Not saved: the document is still opening"));
+            cx.notify();
+            return;
+        }
         let Some(path) = self.file.clone() else {
             let dir = self
                 .folder_paths
@@ -919,7 +988,16 @@ impl Render for DocView {
                     .text_size(px(self.settings.text_size * 0.875))
                     .line_height(relative(self.settings.editor_line_height)),
             );
-        let body: AnyElement = if self.is_blank() {
+        let body: AnyElement = if self.loading {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Opening \u{201c}{}\u{201d}\u{2026}", links::display_safe(&self.title())))
+                .into_any_element()
+        } else if self.is_blank() {
             self.render_welcome(cx).into_any_element()
         } else if self.plain_text {
             // Other text files have no preview.
