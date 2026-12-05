@@ -5,16 +5,25 @@
 //! A security-scoped bookmark (crates/mscribe-bookmarks) keeps that choice:
 //! one is saved for each sidebar folder and each file opened from outside
 //! them, in `bookmarks.json`, and at launch they're resolved, before any
-//! folder is scanned or window reopened, and their access kept until quit.
+//! folder is scanned or window reopened, and their access kept until quit,
+//! or until the folder is removed from the sidebar.
+//!
+//! Launch never waits long for them (security review #16): they're first
+//! located on a background thread, without mounting anything or asking the
+//! user, for at most [`LOCATE_WAIT`]. One that can't be reached now (a
+//! server or drive that isn't connected) is kept for next time, and its
+//! folder shows as missing meanwhile.
 //!
 //! Outside the sandbox (building from source) all this is harmless: the
 //! bookmarks work, they just aren't needed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Global};
-use mscribe_bookmarks::Access;
+use mscribe_bookmarks::{Access, Location};
 
 use crate::settings::app_dir;
 
@@ -59,6 +68,41 @@ fn save(bookmarks: &BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
+/// The longest launch waits for bookmarks to be located.
+pub const LOCATE_WAIT: Duration = Duration::from_secs(2);
+
+/// Where each bookmark points now, found on a background thread. Those that
+/// fail, or aren't found within `wait`, are missing from the result.
+fn locate_all(bookmarks: &BTreeMap<PathBuf, Vec<u8>>, wait: Duration) -> BTreeMap<PathBuf, Location> {
+    let work: Vec<(PathBuf, Vec<u8>)> = bookmarks.iter().map(|(p, b)| (p.clone(), b.clone())).collect();
+    let count = work.len();
+    let (tx, rx) = mpsc::channel();
+    // Left running if it's slow; it stops at its next send once nobody's
+    // listening.
+    std::thread::spawn(move || {
+        for (path, bookmark) in work {
+            if tx.send((path, mscribe_bookmarks::locate(&bookmark).ok())).is_err() {
+                return;
+            }
+        }
+    });
+    let deadline = Instant::now() + wait;
+    let mut found = BTreeMap::new();
+    for _ in 0..count {
+        let Ok((path, location)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else { break };
+        if let Some(location) = location {
+            found.insert(path, location);
+        }
+    }
+    found
+}
+
+/// Whether `path` is in a Trash: the user threw it away, so it isn't
+/// followed there (security review #18).
+pub fn in_trash(path: &Path) -> bool {
+    path.components().any(|c| matches!(c.as_os_str().to_str(), Some(".Trash" | ".Trashes")))
+}
+
 /// At launch, before any window: regain access to everything bookmarked.
 /// Returns the paths that were renamed or moved since (old, new), so the
 /// sidebar and the session can follow them.
@@ -66,7 +110,20 @@ pub fn restore(cx: &mut App) -> Vec<(PathBuf, PathBuf)> {
     let mut store = AccessStore::default();
     let mut moved = Vec::new();
     let mut changed = false;
-    for (path, bookmark) in load() {
+    let saved = load();
+    let located = locate_all(&saved, LOCATE_WAIT);
+    for (path, bookmark) in saved {
+        let Some(location) = located.get(&path) else {
+            // Can't be reached now (or not quickly): keep it for next time.
+            store.bookmarks.insert(path, bookmark);
+            continue;
+        };
+        if in_trash(&location.path) {
+            // Thrown away: forget it, and leave the folder or tab missing.
+            changed = true;
+            continue;
+        }
+        // It was just found, so this is quick.
         match mscribe_bookmarks::resolve(&bookmark) {
             Ok(access) => {
                 let now = access.path().to_path_buf();
@@ -80,8 +137,10 @@ pub fn restore(cx: &mut App) -> Vec<(PathBuf, PathBuf)> {
                 store.bookmarks.insert(now, renewed.unwrap_or(bookmark));
                 store.active.push(access);
             }
-            // Gone, or no longer allowed: forget it.
-            Err(_) => changed = true,
+            // Not allowed now: keep it, in case it is next time.
+            Err(_) => {
+                store.bookmarks.insert(path, bookmark);
+            }
         }
     }
     if changed {
@@ -103,6 +162,24 @@ pub fn remember(path: &Path, cx: &mut App) {
     save(&store.bookmarks);
 }
 
+/// Forget `path` (a folder removed from the sidebar): its bookmark goes,
+/// and access to it ends now (security review #17).
+pub fn forget(path: &Path, cx: &mut App) {
+    let store = cx.default_global::<AccessStore>();
+    if store.forget(path) {
+        save(&store.bookmarks);
+    }
+}
+
+impl AccessStore {
+    /// Drop the bookmark and any access for `path`. Returns whether a
+    /// bookmark was dropped.
+    fn forget(&mut self, path: &Path) -> bool {
+        self.active.retain(|a| a.path() != path);
+        self.bookmarks.remove(path).is_some()
+    }
+}
+
 /// Keep only the bookmarks for `keep` (the sidebar folders and the files
 /// that will reopen), as mscribe quits, so they don't pile up.
 pub fn keep_only(keep: &[PathBuf], cx: &mut App) {
@@ -116,7 +193,59 @@ pub fn keep_only(keep: &[PathBuf], cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_hex, to_hex};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use super::{AccessStore, from_hex, in_trash, locate_all, to_hex};
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mscribe-access-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn forgetting_a_folder_drops_its_bookmark_and_access() {
+        let (a, b) = (temp("forget-a"), temp("forget-b"));
+        let mut store = AccessStore::default();
+        for dir in [&a, &b] {
+            let bookmark = mscribe_bookmarks::create(dir).unwrap();
+            store.active.push(mscribe_bookmarks::resolve(&bookmark).unwrap());
+            store.bookmarks.insert(dir.clone(), bookmark);
+        }
+        assert!(store.forget(&a));
+        assert!(!store.bookmarks.contains_key(&a));
+        assert!(store.active.iter().all(|x| x.path() != a), "access to it ended");
+        assert_eq!(store.active.len(), 1, "the other folder keeps its access");
+        assert!(!store.forget(&a), "already forgotten");
+        for dir in [a, b] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn locating_keeps_what_it_finds_and_skips_the_rest() {
+        let dir = temp("locate-all");
+        let mut saved = BTreeMap::new();
+        saved.insert(dir.clone(), mscribe_bookmarks::create(&dir).unwrap());
+        saved.insert("/junk".into(), b"not a bookmark".to_vec());
+        let found = locate_all(&saved, Duration::from_secs(5));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&dir].path, dir);
+        // Nothing waits past the deadline (here, none at all).
+        assert!(locate_all(&saved, Duration::ZERO).len() <= 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_trash_is_recognised() {
+        assert!(in_trash(Path::new("/Users/me/.Trash/Notes")));
+        assert!(in_trash(Path::new("/Volumes/Disk/.Trashes/501/Notes/a.md")));
+        assert!(!in_trash(Path::new("/Users/me/Documents/Notes")));
+        assert!(!in_trash(Path::new("/Users/me/Trash talk/a.md")));
+    }
 
     #[test]
     fn hex_round_trips_and_rejects_junk() {

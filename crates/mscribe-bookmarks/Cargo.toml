@@ -7,7 +7,7 @@ description = "Security-scoped bookmarks for mscribe: keeping access to the file
 license-file = "../../LICENSE.md"
 publish = false
 
-# The only `unsafe` code mscribe has: four calls into Foundation, in this
+# The only `unsafe` code mscribe has: three calls into Foundation, in this
 # crate, so the app itself keeps #![forbid(unsafe_code)].
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

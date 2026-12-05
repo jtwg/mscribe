@@ -301,6 +301,8 @@ impl MainWindow {
             Box::new(move |this, _, cx| {
                 this.folders.retain(|f| f.path != keep);
                 this.settings.folders.retain(|p| *p != keep);
+                // mscribe loses access to it too (security review #17).
+                crate::access::forget(&keep, cx);
                 this.save_settings(cx);
                 this.share_folders(cx);
                 this.refresh_watches(cx);

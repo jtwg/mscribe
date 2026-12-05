@@ -3,8 +3,13 @@
 //! app, or opening them from Finder) after it quits and relaunches.
 //!
 //! - [`create`] makes a bookmark for something the app can reach now.
+//! - [`locate`] finds where a saved bookmark points now, without gaining
+//!   access; it can run on any thread.
 //! - [`resolve`] turns a saved bookmark back into a path, with access: an
 //!   [`Access`] guard that keeps it reachable until it's dropped.
+//!
+//! Neither mounts a disconnected volume or shows anything on screen: a
+//! bookmark to a server or drive that isn't connected fails quickly.
 //!
 //! This is the only `unsafe` code in mscribe. macOS's Foundation API for
 //! this has no safe Rust binding, so the three calls that need it are here,
@@ -55,7 +60,13 @@ mod mac {
         stale: bool,
     }
 
-    pub fn resolve(bookmark: &[u8]) -> Result<Access, Error> {
+    /// Resolve `bookmark`, never mounting a volume or showing UI (security
+    /// review #16): the URL, its path, and whether the bookmark is stale.
+    fn resolve_url(bookmark: &[u8], scoped: bool) -> Result<(Retained<NSURL>, PathBuf, bool), Error> {
+        let mut options = NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+        if scoped {
+            options |= NSURLBookmarkResolutionOptions::WithSecurityScope;
+        }
         let data = NSData::with_bytes(bookmark);
         let mut stale = Bool::NO;
         // SAFETY: `data` is a valid NSData and `stale` a valid, writable Bool,
@@ -63,15 +74,24 @@ mod mac {
         // `unsafe`, and Foundation writes only a Bool through it.
         let url = unsafe {
             NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
-                &data,
-                NSURLBookmarkResolutionOptions::WithSecurityScope,
-                None,
-                &mut stale,
+                &data, options, None, &mut stale,
             )
         }
         .map_err(|e| Error(e.localizedDescription().to_string()))?;
         let path =
             url.path().map(|p| PathBuf::from(p.to_string())).ok_or_else(|| Error("the bookmark has no path".into()))?;
+        Ok((url, path, stale.as_bool()))
+    }
+
+    pub fn locate(bookmark: &[u8]) -> Result<Location, Error> {
+        // Without the security scope: no access is started, and nothing
+        // that isn't Send is kept.
+        let (_, path, stale) = resolve_url(bookmark, false)?;
+        Ok(Location { path, stale })
+    }
+
+    pub fn resolve(bookmark: &[u8]) -> Result<Access, Error> {
+        let (url, path, stale) = resolve_url(bookmark, true)?;
         // SAFETY: `url` came from resolving a security-scoped bookmark, as
         // this call requires. Every successful start is balanced by exactly
         // one stop: `Access::drop`, below; an `Access` exists only when this
@@ -80,7 +100,7 @@ mod mac {
         if !started {
             return Err(Error("macOS didn't grant access".into()));
         }
-        Ok(Access { url, path, stale: stale.as_bool() })
+        Ok(Access { url, path, stale })
     }
 
     impl Access {
@@ -108,6 +128,23 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::Access;
 
+/// Where a bookmark points now, from [`locate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    /// Where the file or folder is now (it may have been renamed or moved).
+    pub path: PathBuf,
+    /// The bookmark should be made again, from `path`, to keep working.
+    pub stale: bool,
+}
+
+/// Where a bookmark from [`create`] points now, without gaining access to
+/// it. Unlike [`resolve`] this can run on a background thread, so a slow
+/// volume can't hold up the app.
+#[cfg(target_os = "macos")]
+pub fn locate(bookmark: &[u8]) -> Result<Location, Error> {
+    mac::locate(bookmark)
+}
+
 /// A security-scoped bookmark for `path`, a file or folder the app can reach
 /// now (the user chose it), to keep access to it across launches. Read and
 /// write.
@@ -127,7 +164,7 @@ pub fn resolve(bookmark: &[u8]) -> Result<Access, Error> {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::{create, resolve};
+    use super::{create, locate, resolve};
 
     fn temp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("mscribe-bookmarks-{}-{name}", std::process::id()));
@@ -158,6 +195,16 @@ mod tests {
         let moved = dir.join("renamed.md");
         std::fs::rename(&file, &moved).unwrap();
         assert_eq!(resolve(&bookmark).unwrap().path(), moved);
+        assert_eq!(locate(&bookmark).unwrap().path, moved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn locating_works_on_another_thread() {
+        let dir = temp("locate");
+        let bookmark = create(&dir).unwrap();
+        let found = std::thread::spawn(move || locate(&bookmark)).join().unwrap().unwrap();
+        assert_eq!(found.path, dir);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -165,6 +212,7 @@ mod tests {
     fn garbage_is_an_error_not_a_crash() {
         assert!(resolve(b"not a bookmark").is_err());
         assert!(resolve(&[]).is_err());
+        assert!(locate(b"not a bookmark").is_err());
     }
 
     #[test]
