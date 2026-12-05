@@ -603,9 +603,14 @@ impl MainWindow {
                 .child(width_button("width-full", IconName::MoveHorizontal, "Full Width", ReadingWidth::Full))
                 .child(div().w(px(1.)).h(px(16.)).mx_1().bg(cx.theme().border))
             })
-            .child(view_button("view-edit", IconName::SquarePen, "Edit (⌘1)", Layout::Edit))
-            .child(view_button("view-split", IconName::Columns2, "Split: Source and Preview (⌘2)", Layout::Split))
-            .child(view_button("view-read", IconName::BookOpen, "Read (⌘3)", Layout::Read))
+            .child(view_button("view-edit", IconName::SquarePen, "Edit (⌘1 or ⌥⌘1)", Layout::Edit))
+            .child(view_button(
+                "view-split",
+                IconName::Columns2,
+                "Split: Source and Preview (⌘2 or ⌥⌘2)",
+                Layout::Split,
+            ))
+            .child(view_button("view-read", IconName::BookOpen, "Read (⌘3 or ⌥⌘3)", Layout::Read))
             .into_any_element()
     }
 

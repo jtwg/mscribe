@@ -70,6 +70,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-1", ShowEdit, None),
         KeyBinding::new("cmd-2", ShowSplit, None),
         KeyBinding::new("cmd-3", ShowRead, None),
+        // The same, for Macs that switch Spaces with ⌘-number.
+        KeyBinding::new("alt-cmd-1", ShowEdit, None),
+        KeyBinding::new("alt-cmd-2", ShowSplit, None),
+        KeyBinding::new("alt-cmd-3", ShowRead, None),
         KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),

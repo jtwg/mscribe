@@ -7,7 +7,7 @@ A Markdown reader and editor for macOS.
   config files), and you can create, rename, duplicate, move and trash files there.
 - **Read wide content comfortably.** Choose a readable, wide or full reading width;
   tables that are still too wide scroll sideways, or open in their own window.
-- **Edit your way.** Source and preview side by side, scrolling together, or switch
+- **Edit your way.** Edit, Split or Read (⌘1–⌘3, or ⌥⌘1–⌥⌘3). Source and preview side by side, scrolling together, or switch
   between them in one view. Optional Vim keys, including search and replace
   (`:%s/…/…/g`). Syntax highlighting for code in 35 languages, in the editor and in
   fenced code blocks.
