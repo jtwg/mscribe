@@ -78,6 +78,13 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
         disabled: false,
     };
     let layout = settings.layout;
+    let width_item = |name: &str, action: Box<dyn Action>, on: bool| MenuItem::Action {
+        name: name.to_string().into(),
+        action,
+        os_action: None,
+        checked: on,
+        disabled: layout != Layout::Read,
+    };
     let width = settings.width;
     vec![
         Menu::new("mscribe").items([
@@ -138,10 +145,12 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::separator(),
             check("Sync Scrolling", Box::new(ToggleSyncScrolling), settings.sync_scrolling),
             MenuItem::separator(),
+            // Reading width only applies in the Read view; elsewhere the
+            // items stay listed but disabled, per the HIG.
             MenuItem::submenu(Menu::new("Reading Width").items([
-                check("Readable", Box::new(WidthReadable), width == ReadingWidth::Readable),
-                check("Wide", Box::new(WidthWide), width == ReadingWidth::Wide),
-                check("Full", Box::new(WidthFull), width == ReadingWidth::Full),
+                width_item("Readable", Box::new(WidthReadable), width == ReadingWidth::Readable),
+                width_item("Wide", Box::new(WidthWide), width == ReadingWidth::Wide),
+                width_item("Full", Box::new(WidthFull), width == ReadingWidth::Full),
             ])),
             MenuItem::separator(),
             // Show/hide items name what they will do, per the HIG.

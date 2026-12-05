@@ -1080,7 +1080,8 @@ impl MainWindow {
                         })),
                 )
             })
-            .when(!self.plain_text, |bar| {
+            // Reading width only matters in the Read view.
+            .when(!self.plain_text && self.settings.layout == Layout::Read, |bar| {
                 bar.child(
                     ButtonGroup::new("width")
                         .outline()
