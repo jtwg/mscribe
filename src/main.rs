@@ -4,6 +4,7 @@
 // mscribe's own code has no `unsafe`; the compiler keeps it that way.
 #![forbid(unsafe_code)]
 
+mod access;
 mod app;
 mod assets;
 mod diff;
@@ -83,6 +84,42 @@ fn open_from_finder(paths: Vec<std::path::PathBuf>, cx: &mut App) {
         .ok();
 }
 
+/// Bookmarked folders and files that were renamed or moved since last time:
+/// point the sidebar's folders and the saved windows at their new places.
+fn follow_moves(moved: Vec<(std::path::PathBuf, std::path::PathBuf)>) {
+    if moved.is_empty() {
+        return;
+    }
+    let follow = |p: &std::path::Path| {
+        moved.iter().find_map(|(old, new)| {
+            p.strip_prefix(old).ok().map(|rest| if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) })
+        })
+    };
+    let mut settings = settings::Settings::load();
+    let mut changed = false;
+    for folder in &mut settings.folders {
+        if let Some(new) = follow(folder) {
+            *folder = new;
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = settings.save();
+    }
+    if let Some(mut session) = session::Session::load() {
+        let mut changed = false;
+        for tab in session.windows.iter_mut().flat_map(|w| w.groups.iter_mut()).flat_map(|g| g.tabs.iter_mut()) {
+            if let Some(new) = follow(&tab.file) {
+                tab.file = new;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = session.save();
+        }
+    }
+}
+
 fn main() {
     let open = match file_argument() {
         Ok(open) => open,
@@ -121,6 +158,9 @@ fn main() {
 
         // Menus are built by the main window, from its settings.
 
+        // First, access to the folders and files the user chose before (the
+        // App Sandbox forgets it at quit); follow any that moved.
+        follow_moves(access::restore(cx));
         // Every window and tab from last time, else one window with the last
         // file. A file named on the command line opens on top.
         if app::restore_session(cx) {

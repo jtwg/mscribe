@@ -212,7 +212,11 @@ impl MainWindow {
     /// Add folders to the sidebar, skipping any already there.
     pub(crate) fn add_folder_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         for path in paths {
-            if self.folders.iter().any(|f| f.path == path) {
+            // Already in the sidebar: choosing it again grants access again
+            // (a folder whose access was lost, in the App Sandbox).
+            if let Some(ix) = self.folders.iter().position(|f| f.path == path) {
+                crate::access::remember(&path, cx);
+                self.rescan(ix, cx);
                 continue;
             }
             // An app or installer is a folder too, but never a sidebar folder.
@@ -222,6 +226,8 @@ impl MainWindow {
                 continue;
             }
             self.expanded.insert(path.clone());
+            // Keep access to it after relaunching (App Sandbox).
+            crate::access::remember(&path, cx);
             self.settings.folders.push(path.clone());
             self.folders.push(Folder { path, tree: None, missing: false });
             self.rescan(self.folders.len() - 1, cx);

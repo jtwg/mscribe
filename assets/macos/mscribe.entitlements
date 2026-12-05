@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Required for the Mac App Store: mscribe runs in the App Sandbox. -->
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
+    <!-- Read and write the files and folders the user chooses: in an Open or
+         Save panel, by dropping them on the app, or opening them from Finder. -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <!-- Remember those choices across launches (sidebar folders, reopened
+         windows), as security-scoped bookmarks. -->
+    <key>com.apple.security.files.bookmarks.app-scope</key>
+    <true/>
+</dict>
+</plist>

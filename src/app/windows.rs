@@ -115,10 +115,15 @@ pub fn save_session(cx: &mut App) {
             windows.push(view.read(cx).saved(bounds, cx));
         }
     }
+    // Bookmarks are kept only for what's needed next time: the sidebar
+    // folders and the files that will reopen.
+    let mut keep: Vec<PathBuf> = crate::settings::Settings::load().folders;
+    keep.extend(windows.iter().flat_map(|w| w.groups.iter()).flat_map(|g| g.tabs.iter()).map(|t| t.file.clone()));
     let session = Session { windows };
     if let Err(err) = session.save() {
         eprintln!("mscribe: couldn't save the open windows: {err}");
     }
+    crate::access::keep_only(&keep, cx);
 }
 
 /// Reopen the windows open when mscribe last quit. Returns whether any were.

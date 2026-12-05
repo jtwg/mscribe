@@ -1,0 +1,21 @@
+[package]
+name = "mscribe-bookmarks"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Security-scoped bookmarks for mscribe: keeping access to the files and folders a user chose, across launches, in the App Sandbox."
+license-file = "../../LICENSE.md"
+publish = false
+
+# The only `unsafe` code mscribe has: four calls into Foundation, in this
+# crate, so the app itself keeps #![forbid(unsafe_code)].
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSError",
+    "NSString",
+    "NSURL",
+] }

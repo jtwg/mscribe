@@ -114,6 +114,15 @@ impl MainWindow {
             }
             DocEvent::FileChanged => {
                 let file = doc.read(cx).file.clone();
+                // A file from outside the sidebar folders: keep access to it
+                // after relaunching (App Sandbox). Inside them, the folder's
+                // access covers it.
+                if let Some(file) = &file
+                    && !doc.read(cx).loading
+                    && !self.folders.iter().any(|f| file.starts_with(&f.path))
+                {
+                    crate::access::remember(file, cx);
+                }
                 if doc == *self.doc() {
                     self.settings.last_file = file.clone();
                     self.save_settings(cx);
