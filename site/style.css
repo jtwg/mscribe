@@ -1,7 +1,8 @@
 /* mscribe.dev. Young Serif (SIL Open Font License, fonts/OFL.txt) for the
    wordmark and headings; the system's sans-serif for everything else.
-   The gradient is the icon's: #ae54a0 lower left to #522061 upper right,
-   along a 35° axis. */
+   The band is a synthwave sunset from the same palette as the icon: hot
+   pink #fa008c lower left to orange #ff9500 upper right, along the icon's
+   35° axis, with dark text (cream on orange is hard to read). */
 
 @font-face {
   font-family: "Young Serif";
@@ -13,16 +14,15 @@
 
 :root {
   color-scheme: light dark;
-  --plum-light: #ae54a0;
-  --plum-dark: #522061;
-  --cream: #fce2ea;
-  --gradient: linear-gradient(55deg, var(--plum-light), var(--plum-dark));
+  --gradient: linear-gradient(55deg, #fa008c, #ff9500);
+  --on-band: #180f22;
+  --wordmark: #280259;
   --text: #1d1d1f;
   --muted: #6e6e73;
   --bg: #fdfbfc;
   --rule: #e4d8df;
-  --heading: #522061;
-  --link: #8a3a80;
+  --heading: #280259;
+  --link: #b50067;
   --serif: "Young Serif", Georgia, serif;
   --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
@@ -32,8 +32,8 @@
     --muted: #a59ca2;
     --bg: #17131a;
     --rule: #3a2f3d;
-    --heading: #fce2ea;
-    --link: #e2a3d4;
+    --heading: #ff76c4;
+    --link: #ff76c4;
   }
 }
 
@@ -56,8 +56,9 @@ code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
 .wrap { max-width: 44rem; margin: 0 auto; padding: 0 1.5rem; }
 
 /* The band across the top, in the icon's gradient. */
-.band { background: var(--gradient); color: var(--cream); }
-.band a { color: var(--cream); }
+.band { background: var(--gradient); color: var(--on-band); }
+.band a { color: var(--on-band); }
+.band .wordmark { color: var(--wordmark); }
 .band nav { display: flex; align-items: baseline; gap: 1.5rem; padding: 1.1rem 0; font-size: 0.95rem; }
 .band nav .home { margin-right: auto; font-family: var(--serif); font-size: 1.35rem; }
 .band nav a:hover { text-decoration: none; opacity: 0.8; }
@@ -67,9 +68,9 @@ code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* Home page: the icon and wordmark, large. */
 .hero { text-align: center; padding: 1rem 0 4.5rem; }
 .hero img { width: 200px; height: 200px; }
-.hero h1 { color: var(--cream); font-size: clamp(3.2rem, 11vw, 5.5rem); margin: 1.25rem 0 0.25rem; }
-.hero p { font-size: 1.25rem; margin: 0; opacity: 0.92; }
-.hero .store { display: inline-block; margin-top: 2rem; padding: 0.6rem 1.4rem; border: 1px solid rgba(252, 226, 234, 0.55); border-radius: 999px; font-size: 0.95rem; }
+.hero h1 { color: var(--wordmark); font-size: clamp(3.2rem, 11vw, 5.5rem); margin: 1.25rem 0 0.25rem; }
+.hero p { font-size: 1.25rem; margin: 0; }
+.hero .store { display: inline-block; margin-top: 2rem; padding: 0.6rem 1.4rem; border: 1px solid rgba(24, 15, 34, 0.45); border-radius: 999px; font-size: 0.95rem; }
 
 main.wrap { padding-top: 2.5rem; padding-bottom: 4rem; }
 .lead { font-size: 1.2rem; color: var(--muted); margin-top: 0; }
