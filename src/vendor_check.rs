@@ -18,7 +18,8 @@ fn files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
                 continue; // build output from running its tests
             }
             files(&path, root, out);
-        } else {
+        } else if path.file_name().is_some_and(|n| n != ".DS_Store") {
+            // Finder's folder settings aren't part of the crate.
             out.push(path);
         }
     }

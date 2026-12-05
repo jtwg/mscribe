@@ -36,6 +36,10 @@ deliberate change, run `scripts/vendor-manifest.sh`: it regenerates the list
 and shows which files differ from the published crate (only the ones above
 should).
 
+The check catches accidental edits. A deliberate change comes with a
+regenerated `vendor/gpui-base.sha256`, so the safeguard for those is review:
+any change to that file needs the full `diff -ru` against the published crate.
+
 **Upgrading GPUI Kit:** re-apply these changes to the new gpui-base version
 (or drop this copy if GPUI Kit has added an equivalent API), run
 `scripts/vendor-manifest.sh`, then run `cargo test` in `vendor/gpui-base` and
