@@ -7,6 +7,7 @@ use gpui_kit::*;
 use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::review::CompareWithSaved;
+use super::windows::NewWindow;
 use super::*;
 use crate::settings::{Layout, ReadingWidth, Settings};
 
@@ -42,6 +43,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-,", ShowSettings, None),
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-n", NewWindow, None),
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", AddFolder, None),
         KeyBinding::new("cmd-s", Save, None),
@@ -102,6 +104,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("Quit mscribe", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
             MenuItem::action("Add Folder…", AddFolder),
             MenuItem::separator(),
@@ -182,6 +185,9 @@ const REPO: &str = "https://github.com/jtwg/mscribe";
 /// changes.
 pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &NewWindow, cx| super::windows::open_window(None, false, cx));
+    // With no document window to handle it (all closed), Quit still works.
+    cx.on_action(|_: &Quit, cx| super::windows::quit_all(cx));
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));

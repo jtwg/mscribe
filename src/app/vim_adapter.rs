@@ -9,7 +9,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::*;
 
-use super::{MainWindow, Quit, Save};
+use super::{MainWindow, Save};
 use crate::settings::app_dir;
 use crate::vim::{self, Command, Ctx, Key, Mode, Vim, history};
 
@@ -115,7 +115,12 @@ impl MainWindow {
     /// Turn Vim on or off.
     pub(crate) fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.vim_enabled = enabled;
-        self.save_settings();
+        self.save_settings(cx);
+        self.reset_vim(cx);
+    }
+
+    /// Start Vim afresh after it was turned on or off.
+    pub(super) fn reset_vim(&mut self, cx: &mut Context<Self>) {
         self.vim = new_vim();
         self.vim_message = None;
         self.vim_undo.clear();
@@ -128,7 +133,7 @@ impl MainWindow {
     /// once: in memory and on disk.
     pub(crate) fn set_remember_vim_history(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.remember_vim_history = on;
-        self.save_settings();
+        self.save_settings(cx);
         if !on {
             self.vim.ex_history.clear();
             self.vim.search_history.clear();
@@ -187,11 +192,12 @@ impl MainWindow {
             Some(Command::Undo(n)) => self.vim_undo_redo(true, n, window, cx),
             Some(Command::Redo(n)) => self.vim_undo_redo(false, n, window, cx),
             Some(Command::Save) => self.save(&Save, window, cx),
-            Some(Command::SaveQuit) => self.save_then(window, cx, |_, _, cx| cx.quit()),
-            Some(Command::Quit) => self.quit(&Quit, window, cx),
+            // As in Vim, :q and friends close this window, not the app.
+            Some(Command::SaveQuit) => self.save_then(window, cx, |_, window, _| window.remove_window()),
+            Some(Command::Quit) => self.confirm_discard(window, cx, |_, window, _| window.remove_window()),
             Some(Command::ForceQuit) => {
                 self.dirty = false;
-                cx.quit();
+                window.remove_window();
             }
             None => {}
         }

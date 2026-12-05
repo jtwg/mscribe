@@ -76,7 +76,7 @@ impl MainWindow {
     pub(super) fn find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
         if !self.settings.sidebar_visible {
             self.settings.sidebar_visible = true;
-            self.save_settings();
+            self.save_settings(cx);
             self.refresh_menus(cx);
         }
         self.files_search.active = true;

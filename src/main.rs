@@ -29,8 +29,6 @@ mod watcher;
 
 use gpui_kit::*;
 
-use app::MainWindow;
-
 /// The file named on the command line, if any: `mscribe notes.md`.
 fn file_argument() -> Result<Option<std::path::PathBuf>, String> {
     let mut args = std::env::args_os().skip(1);
@@ -48,47 +46,25 @@ fn file_argument() -> Result<Option<std::path::PathBuf>, String> {
     Ok(Some(std::fs::canonicalize(&path).unwrap_or(path)))
 }
 
-/// The main window, so files opened from Finder can be routed to it.
-#[derive(Default)]
-struct MainWindowHandle(Option<(AnyWindowHandle, WeakEntity<MainWindow>)>);
-impl Global for MainWindowHandle {}
-
-fn window_options(cx: &App) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(900.)), cx))),
-        titlebar: Some(TitlebarOptions { title: Some("mscribe".into()), ..Default::default() }),
-        ..Default::default()
-    }
-}
-
-fn open_main_window(open: Option<std::path::PathBuf>, cx: &mut App) {
-    let options = window_options(cx);
-    match gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(open, window, cx))) {
-        Ok((handle, view)) => cx.set_global(MainWindowHandle(Some((handle, view.downgrade())))),
-        Err(err) => eprintln!("mscribe: could not open a window: {err:#}"),
-    }
-}
-
 /// Paths from `file://` URLs that macOS sends when files are opened in Finder.
 fn paths_from_urls(urls: Vec<String>) -> Vec<std::path::PathBuf> {
     urls.iter().filter_map(|u| links::file_url_path(u)).collect()
 }
 
 /// Open files (and add folders) sent by Finder: double-click, Open With,
-/// or dropping on the Dock icon.
+/// or dropping on the Dock icon. They go to the front document window, or a
+/// new one if none is open.
 fn open_from_finder(paths: Vec<std::path::PathBuf>, cx: &mut App) {
     let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
     let file = files.into_iter().find(|p| p.is_file());
-    let existing = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.clone()).filter(|(_, v)| v.upgrade().is_some());
-    let Some((handle, view)) = existing else {
-        open_main_window(file, cx);
-        if !folders.is_empty()
-            && let Some((handle, view)) = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.clone())
-        {
-            handle.update(cx, |_, _, cx| view.update(cx, |this, cx| this.add_folder_paths(folders, cx)).ok()).ok();
+    if app::front_window(cx).is_none() {
+        app::open_window(file.clone(), false, cx);
+        if folders.is_empty() {
+            return;
         }
-        return;
-    };
+    }
+    let Some((handle, view)) = app::front_window(cx) else { return };
+    let opened_here = file.is_some() && cx.windows().len() == 1;
     handle
         .update(cx, |_, window, cx| {
             window.activate_window();
@@ -96,7 +72,7 @@ fn open_from_finder(paths: Vec<std::path::PathBuf>, cx: &mut App) {
                 if !folders.is_empty() {
                     this.add_folder_paths(folders, cx);
                 }
-                if let Some(file) = file {
+                if let Some(file) = file.filter(|_| !opened_here) {
                     this.open_path(file, window, cx);
                 }
             })
@@ -124,8 +100,8 @@ fn main() {
     });
     // Clicking the Dock icon with no window open opens one.
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
-            open_main_window(None, cx);
+        if app::front_window(cx).is_none() {
+            app::open_window(None, true, cx);
         }
     });
     app.run(move |cx| {
@@ -134,16 +110,16 @@ fn main() {
         cx.bind_keys(app::key_bindings());
         app::register_app_actions(cx);
         syntax::register_missing_highlights();
-        // Settings needs the main window, which holds the settings.
+        // Settings works through the front document window.
         cx.on_action(|_: &app::ShowSettings, cx| {
-            if let Some(main) = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.clone()) {
-                settings_window::SettingsWindow::open(main, cx);
+            if app::front_window(cx).is_some() {
+                settings_window::SettingsWindow::open(cx);
             }
         });
 
         // Menus are built by the main window, from its settings.
 
-        open_main_window(open, cx);
+        app::open_window(open, true, cx);
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while let Some(urls) = finder_rx.next().await {

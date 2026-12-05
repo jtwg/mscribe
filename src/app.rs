@@ -7,12 +7,14 @@ mod review;
 mod scroll_sync;
 mod sidebar;
 mod vim_adapter;
+mod windows;
 
 pub use menus::ShowSettings;
 use menus::{
     ActualSize, Bigger, CloseWindow, DuplicateDocument, MoveDocument, RenameDocument, ShowDocumentInFinder, Smaller,
 };
 pub use menus::{key_bindings, register_app_actions};
+pub use windows::{front as front_window, open_window};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -146,7 +148,9 @@ pub struct MainWindow {
 impl MainWindow {
     /// `open` is a file given on the command line (`mscribe notes.md`),
     /// opened in place of the last file from the previous session.
-    pub fn new(open: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `restore_last` reopens the last file when `open` is `None` (at
+    /// launch; not for File › New Window).
+    pub fn new(open: Option<PathBuf>, restore_last: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -164,6 +168,7 @@ impl MainWindow {
         })];
         // Keyboard scrolling in the editor (paging, moving the cursor).
         subs.push(cx.observe_in(&editor, window, |this, _, window, cx| this.editor_maybe_scrolled(window, cx)));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| this.became_active(window, cx)));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == ThemeChoice::System {
                 this.apply_theme(window, cx);
@@ -214,7 +219,8 @@ impl MainWindow {
             this.rescan(ix, cx);
         }
         this.apply_theme(window, cx);
-        if let Some(path) = open.or_else(|| this.settings.last_file.clone()).filter(|p| p.exists()) {
+        let last = if restore_last { this.settings.last_file.clone() } else { None };
+        if let Some(path) = open.or(last).filter(|p| p.exists()) {
             this.load_file(path, window, cx);
         }
         this.install_close_guard(window, cx);
@@ -255,7 +261,7 @@ impl MainWindow {
             self.folders.push(Folder { path, tree: None, missing: false });
             self.rescan(self.folders.len() - 1, cx);
         }
-        self.save_settings();
+        self.save_settings(cx);
         self.refresh_watches();
         cx.notify();
     }
@@ -274,7 +280,7 @@ impl MainWindow {
             }
             this.folders.retain(|f| f.path != path);
             this.settings.folders.retain(|p| *p != path);
-            this.save_settings();
+            this.save_settings(cx);
             this.refresh_watches();
             cx.notify();
         };
@@ -356,7 +362,7 @@ impl MainWindow {
                 self.status = None;
                 self.settings.last_file = Some(path.clone());
                 self.file = Some(path);
-                self.save_settings();
+                self.save_settings(cx);
                 self.refresh_watches();
                 self.sync_preview(cx);
                 self.preview_scroll.set_offset(point(px(0.), px(0.)));
@@ -522,7 +528,7 @@ impl MainWindow {
         self.disk_text = None;
         self.disk_notice = None;
         self.settings.last_file = None;
-        self.save_settings();
+        self.save_settings(cx);
         self.plain_text = false;
         self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
@@ -805,7 +811,7 @@ impl MainWindow {
                 window.set_window_edited(false);
                 self.status = None;
                 self.settings.last_file = Some(path.clone());
-                self.save_settings();
+                self.save_settings(cx);
                 self.refresh_watches();
                 // A new file may belong in a sidebar folder.
                 for ix in 0..self.folders.len() {
@@ -888,8 +894,9 @@ impl MainWindow {
         });
     }
 
-    fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard(window, cx, |_, _, cx| cx.quit());
+    /// Quit asks about unsaved changes in every window.
+    fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        cx.defer(windows::quit_all);
     }
 
     // ---- Layout ----------------------------------------------------------
@@ -903,14 +910,14 @@ impl MainWindow {
         self.settings.layout = layout;
         // Search what's now on screen: the source, the rendered text or both.
         self.schedule_find_refresh(cx);
-        self.save_settings();
+        self.save_settings(cx);
         self.refresh_menus(cx);
         cx.notify();
     }
 
     fn set_width(&mut self, width: ReadingWidth, cx: &mut Context<Self>) {
         self.settings.width = width;
-        self.save_settings();
+        self.save_settings(cx);
         self.refresh_menus(cx);
         cx.notify();
     }
@@ -919,7 +926,7 @@ impl MainWindow {
     /// size, remembered between launches.
     fn set_text_size(&mut self, size: f32, cx: &mut Context<Self>) {
         self.settings.text_size = size;
-        self.save_settings();
+        self.save_settings(cx);
         cx.notify();
     }
 
@@ -927,7 +934,7 @@ impl MainWindow {
 
     pub(crate) fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.theme = choice;
-        self.save_settings();
+        self.save_settings(cx);
         self.apply_theme(window, cx);
     }
 
@@ -1027,7 +1034,7 @@ impl MainWindow {
     ) {
         let old_contrast = self.settings.raise_contrast;
         change(&mut self.settings);
-        self.save_settings();
+        self.save_settings(cx);
         let (numbers, wrap) = (self.settings.show_line_numbers, self.settings.wrap_lines);
         self.editor.update(cx, |e, cx| {
             e.set_line_number(numbers, window, cx);
@@ -1052,10 +1059,12 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn save_settings(&mut self) {
+    /// Save the settings and pass them to the other windows.
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
         if let Err(err) = self.settings.save() {
             self.status = Some(Status::error(format!("Couldn't save settings: {err:#}")));
         }
+        self.broadcast_settings(cx);
     }
 
     // ---- Rendering -------------------------------------------------------
@@ -1244,7 +1253,7 @@ impl MainWindow {
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.settings.sidebar_visible = !self.settings.sidebar_visible;
-        self.save_settings();
+        self.save_settings(cx);
         self.refresh_menus(cx);
         cx.notify();
     }

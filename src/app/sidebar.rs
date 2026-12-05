@@ -273,7 +273,7 @@ impl MainWindow {
             window.set_window_title(&format!("{name} — mscribe"));
             self.settings.last_file = Some(moved.clone());
             self.file = Some(moved);
-            self.save_settings();
+            self.save_settings(cx);
             self.refresh_watches();
         }
         let expanded: Vec<PathBuf> = self.expanded.iter().filter(|p| p.starts_with(from)).cloned().collect();

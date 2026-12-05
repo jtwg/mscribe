@@ -149,7 +149,7 @@ impl MainWindow {
 
     pub(super) fn set_sync_scrolling(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.sync_scrolling = on;
-        self.save_settings();
+        self.save_settings(cx);
         self.refresh_menus(cx);
         cx.notify();
     }

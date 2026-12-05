@@ -57,7 +57,6 @@ struct SettingsWindowHandle(Option<AnyWindowHandle>);
 impl Global for SettingsWindowHandle {}
 
 pub struct SettingsWindow {
-    main: (AnyWindowHandle, WeakEntity<MainWindow>),
     reading: Entity<FontSelect>,
     mono: Entity<FontSelect>,
     show_all_mono: bool,
@@ -79,14 +78,15 @@ const EDITOR_SAMPLE: &[&str] = &[
 
 impl SettingsWindow {
     /// Open Settings, or bring it to the front if it's already open.
-    pub fn open(main: (AnyWindowHandle, WeakEntity<MainWindow>), cx: &mut App) {
+    pub fn open(cx: &mut App) {
         if let Some(handle) = cx.try_global::<SettingsWindowHandle>().and_then(|h| h.0)
             && cx.windows().contains(&handle)
         {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
             return;
         }
-        let Some(view) = main.1.upgrade() else { return };
+        // Settings are the same in every window; read them from the front one.
+        let Some(view) = crate::app::front_window(cx).and_then(|(_, v)| v.upgrade()) else { return };
         let settings = view.read(cx).settings().clone();
         let installed: Vec<String> = view.read(cx).installed_fonts().iter().cloned().collect();
         let fixed_width: Vec<String> = fonts::fixed_width_families(cx).into_iter().collect();
@@ -101,7 +101,7 @@ impl SettingsWindow {
             ..Default::default()
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Self::new(main, settings, installed, fixed_width, window, cx))
+            cx.new(|cx| Self::new(settings, installed, fixed_width, window, cx))
         });
         match opened {
             Ok((handle, _)) => cx.set_global(SettingsWindowHandle(Some(handle))),
@@ -110,7 +110,6 @@ impl SettingsWindow {
     }
 
     fn new(
-        main: (AnyWindowHandle, WeakEntity<MainWindow>),
         settings: Settings,
         installed: Vec<String>,
         fixed_width: Vec<String>,
@@ -143,17 +142,23 @@ impl SettingsWindow {
                 }
             }),
         ];
-        Self { main, reading, mono, show_all_mono, installed, fixed_width, _subscriptions: subs }
+        Self { reading, mono, show_all_mono, installed, fixed_width, _subscriptions: subs }
     }
 
-    /// The main window's current settings.
+    /// The front document window, which applies changes and passes them to
+    /// the other windows.
+    fn main(&self, cx: &App) -> Option<(AnyWindowHandle, WeakEntity<MainWindow>)> {
+        crate::app::front_window(cx)
+    }
+
+    /// The current settings.
     fn settings(&self, cx: &App) -> Option<Settings> {
-        self.main.1.upgrade().map(|m| m.read(cx).settings().clone())
+        self.main(cx).and_then(|(_, v)| v.upgrade()).map(|m| m.read(cx).settings().clone())
     }
 
     /// Change settings in the main window, which saves and applies them.
     fn change(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings) + 'static) {
-        let (handle, view) = self.main.clone();
+        let Some((handle, view)) = self.main(cx) else { return };
         let _ = handle.update(cx, |_, window, cx| {
             view.update(cx, |main, cx| main.update_settings(change, window, cx)).ok();
         });
@@ -166,7 +171,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
     ) {
-        let (handle, view) = self.main.clone();
+        let Some((handle, view)) = self.main(cx) else { return };
         let _ = handle.update(cx, |_, window, cx| {
             view.update(cx, |main, cx| f(main, window, cx)).ok();
         });
@@ -353,7 +358,8 @@ impl SettingsWindow {
     }
 
     fn render_appearance(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
-        let themes = self.main.1.upgrade().map(|m| m.read(cx).imported_themes()).unwrap_or_default();
+        let themes =
+            self.main(cx).and_then(|(_, v)| v.upgrade()).map(|m| m.read(cx).imported_themes()).unwrap_or_default();
         let choice = s.theme.clone();
         let radio = |id: String, label: String, pick: ThemeChoice, cx: &mut Context<Self>| {
             let checked = choice == pick;
