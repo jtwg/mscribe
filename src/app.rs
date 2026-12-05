@@ -2,6 +2,7 @@
 
 mod find;
 mod menus;
+mod scroll_sync;
 mod sidebar;
 mod vim_adapter;
 
@@ -52,6 +53,7 @@ actions!(
         WidthFull,
         ToggleVim,
         ToggleVimHistory,
+        ToggleSyncScrolling,
         Quit,
     ]
 );
@@ -121,6 +123,8 @@ pub struct MainWindow {
     plain_text: bool,
     /// Find: the bar, the query and its matches in this document.
     find: find::FindState,
+    /// Split view's scroll sync.
+    scroll_sync: scroll_sync::ScrollSync,
     /// A sidebar row being renamed in place.
     rename: Option<sidebar::Rename>,
     /// This window's own handle, for menus built outside a render.
@@ -147,10 +151,13 @@ impl MainWindow {
         let preview = cx.new(|cx| TextViewState::markdown("", cx));
         let mut subs = vec![cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
+                this.sync_text_changed();
                 this.sync_preview(cx);
                 this.update_dirty(window, cx);
             }
         })];
+        // Keyboard scrolling in the editor (paging, moving the cursor).
+        subs.push(cx.observe_in(&editor, window, |this, _, window, cx| this.editor_maybe_scrolled(window, cx)));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == ThemeChoice::System {
                 this.apply_theme(window, cx);
@@ -184,6 +191,7 @@ impl MainWindow {
             pending_anchor: None,
             plain_text: false,
             find: find::FindState::default(),
+            scroll_sync: scroll_sync::ScrollSync::default(),
             rename: None,
             weak_self: cx.entity().downgrade(),
             installed_fonts: fonts::installed_families(cx),
@@ -1165,7 +1173,13 @@ impl MainWindow {
                     }),
             );
 
-        div().id("preview-scroll").size_full().overflow_y_scroll().track_scroll(&self.preview_scroll).child(column)
+        div()
+            .id("preview-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .on_scroll(cx.listener(|this, _, window, cx| this.scrolled(scroll_sync::Leader::Preview, window, cx)))
+            .child(column)
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1219,6 +1233,9 @@ impl Render for MainWindow {
         // While Vim is on, ⌘Z / Edit → Undo use Vim's history so the two never disagree.
         let editor = div()
             .size_full()
+            // The pane being scrolled or typed in leads scroll sync.
+            .on_scroll(cx.listener(|this, _, window, cx| this.scrolled(scroll_sync::Leader::Editor, window, cx)))
+            .on_key_down(cx.listener(|this, _, window, cx| this.scrolled(scroll_sync::Leader::Editor, window, cx)))
             .capture_action(cx.listener(|this, _: &Undo, window, cx| {
                 if this.vim_owns_undo() {
                     cx.stop_propagation();
@@ -1295,6 +1312,10 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &ToggleVimHistory, _, cx| {
                 let on = !this.settings.remember_vim_history;
                 this.set_remember_vim_history(on, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSyncScrolling, _, cx| {
+                let on = !this.settings.sync_scrolling;
+                this.set_sync_scrolling(on, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleVim, _, cx| {
                 let on = !this.settings.vim_enabled;

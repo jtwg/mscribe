@@ -75,6 +75,8 @@ pub struct Settings {
     /// Line height in the editor.
     pub editor_line_height: f32,
     pub show_line_numbers: bool,
+    /// Split view keeps the editor and preview scrolled together.
+    pub sync_scrolling: bool,
     pub wrap_lines: bool,
     pub settings_pane: SettingsPane,
 }
@@ -98,6 +100,7 @@ impl Default for Settings {
             reading_line_height: 1.6,
             editor_line_height: 1.4,
             show_line_numbers: true,
+            sync_scrolling: true,
             wrap_lines: true,
             settings_pane: SettingsPane::Text,
         }

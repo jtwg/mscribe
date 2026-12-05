@@ -1,0 +1,300 @@
+//! Split view keeps the editor and the preview scrolled to the same place
+//! (View › Sync Scrolling).
+//!
+//! The pane you scroll leads; the other follows. Positions are matched by
+//! block: the preview reports where each top-level block (heading,
+//! paragraph, table, code block…) is laid out and which source it came from
+//! (a small patch to GPUI Kit, see vendor/README.md), and the editor reports
+//! where each source line is. Within a block, the position is interpolated
+//! by source lines, so a tall image or table doesn't throw the panes apart.
+
+use std::ops::Range;
+
+use gpui_kit::*;
+
+use super::MainWindow;
+use crate::settings::Layout;
+
+/// Which pane the user is scrolling.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Leader {
+    Editor,
+    Preview,
+}
+
+#[derive(Default)]
+pub(super) struct ScrollSync {
+    leader: Option<Leader>,
+    /// The editor's scroll position after the last sync, to notice changes.
+    last_editor_y: Option<f32>,
+    /// Where each source line starts, for the text it was computed from.
+    line_starts: Option<(usize, Vec<usize>)>,
+}
+
+/// A preview block: its source lines (start, end) and its vertical extent
+/// (top, height) on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Block {
+    pub lines: (f32, f32),
+    pub top: f32,
+    pub height: f32,
+}
+
+/// The source line (with a fraction) at height `y` in the preview.
+pub(crate) fn line_at(blocks: &[Block], y: f32) -> Option<f32> {
+    let first = blocks.first()?;
+    if y <= first.top {
+        return Some(first.lines.0);
+    }
+    // The block holding `y`, or the next one when `y` is in a gap.
+    let ix = blocks.iter().position(|b| y < b.top + b.height).unwrap_or(blocks.len() - 1);
+    let b = blocks[ix];
+    let frac = if b.height > 0.0 { ((y - b.top) / b.height).clamp(0.0, 1.0) } else { 0.0 };
+    Some(b.lines.0 + frac * (b.lines.1 - b.lines.0))
+}
+
+/// The height in the preview where source line `line` (with a fraction) is.
+pub(crate) fn y_for_line(blocks: &[Block], line: f32) -> Option<f32> {
+    let first = blocks.first()?;
+    if line <= first.lines.0 {
+        return Some(first.top);
+    }
+    // The last block starting at or before `line`.
+    let ix = blocks.iter().rposition(|b| b.lines.0 <= line).unwrap_or(0);
+    let b = blocks[ix];
+    let span = b.lines.1 - b.lines.0;
+    if line >= b.lines.1 {
+        // Between blocks (blank lines): the gap after this block.
+        return Some(b.top + b.height);
+    }
+    let frac = if span > 0.0 { ((line - b.lines.0) / span).clamp(0.0, 1.0) } else { 0.0 };
+    Some(b.top + frac * b.height)
+}
+
+/// The line holding byte `offset`, given where each line starts.
+fn line_of(line_starts: &[usize], offset: usize) -> f32 {
+    (line_starts.partition_point(|&s| s <= offset).saturating_sub(1)) as f32
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect()
+}
+
+impl MainWindow {
+    fn sync_active(&self) -> bool {
+        self.settings.sync_scrolling && !self.plain_text && self.settings.layout == Layout::Split
+    }
+
+    /// The user scrolled or moved in a pane: it leads, and the other pane
+    /// follows once the new position is laid out.
+    pub(super) fn scrolled(&mut self, leader: Leader, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sync_active() {
+            return;
+        }
+        self.scroll_sync.leader = Some(leader);
+        cx.on_next_frame(window, |this, window, cx| this.sync_scroll(window, cx));
+    }
+
+    /// The editor changed (scrolled by the keyboard, say): follow it if it's
+    /// the leader and its position moved.
+    pub(super) fn editor_maybe_scrolled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sync_active() || self.scroll_sync.leader != Some(Leader::Editor) {
+            return;
+        }
+        let y = f32::from(self.editor.read(cx).scroll_offset().y);
+        if self.scroll_sync.last_editor_y != Some(y) {
+            cx.on_next_frame(window, |this, window, cx| this.sync_scroll(window, cx));
+        }
+    }
+
+    /// The text changed: line positions must be recomputed.
+    pub(super) fn sync_text_changed(&mut self) {
+        self.scroll_sync.line_starts = None;
+    }
+
+    pub(super) fn set_sync_scrolling(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.sync_scrolling = on;
+        self.save_settings();
+        self.refresh_menus(cx);
+        cx.notify();
+    }
+
+    /// Move the follower to where the leader is.
+    fn sync_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sync_active() {
+            return;
+        }
+        let Some(blocks) = self.preview_blocks(cx) else { return };
+        match self.scroll_sync.leader {
+            Some(Leader::Editor) => self.preview_follow_editor(&blocks, window, cx),
+            Some(Leader::Preview) => self.editor_follow_preview(&blocks, 3, window, cx),
+            None => {}
+        }
+    }
+
+    /// The preview's blocks with their source lines, if it's showing the
+    /// editor's current text.
+    fn preview_blocks(&mut self, cx: &mut Context<Self>) -> Option<Vec<Block>> {
+        let source = self.editor.read(cx).value();
+        let len = source.len();
+        if self.scroll_sync.line_starts.as_ref().is_none_or(|(l, _)| *l != len) {
+            self.scroll_sync.line_starts = Some((len, line_starts(&source)));
+        }
+        let (_, starts) = self.scroll_sync.line_starts.as_ref()?;
+        let preview = self.preview.read(cx);
+        // Mid-parse the preview's blocks belong to older text.
+        if preview.rendered_text().source() != source.as_str() {
+            return None;
+        }
+        let blocks: Vec<Block> = preview
+            .block_layout()
+            .into_iter()
+            .map(|(span, bounds): (Range<usize>, Bounds<Pixels>)| Block {
+                lines: (line_of(starts, span.start), line_of(starts, span.end.saturating_sub(1)) + 1.0),
+                top: f32::from(bounds.top()),
+                height: f32::from(bounds.size.height),
+            })
+            .collect();
+        (!blocks.is_empty()).then_some(blocks)
+    }
+
+    /// The source line (with a fraction) at the top of the editor.
+    fn editor_top_line(&self, cx: &App) -> Option<f32> {
+        let e = self.editor.read(cx);
+        let top = e.input_bounds().top();
+        let mut line = e.visible_row_range()?.start;
+        // Visible rows count wrapped lines; source lines are at or before.
+        loop {
+            match e.row_bounds(line) {
+                Some(b) if b.top() <= top || line == 0 => {
+                    let frac = if b.size.height > px(0.) { (top - b.top()) / b.size.height } else { 0.0 };
+                    return Some(line as f32 + frac.clamp(0.0, 1.0));
+                }
+                Some(_) => line -= 1,
+                None if line > 0 => line -= 1,
+                None => return None,
+            }
+        }
+    }
+
+    fn preview_follow_editor(&mut self, blocks: &[Block], window: &mut Window, cx: &mut Context<Self>) {
+        let editor_y = f32::from(self.editor.read(cx).scroll_offset().y);
+        self.scroll_sync.last_editor_y = Some(editor_y);
+        let scroll = self.preview_scroll.clone();
+        let mut offset = scroll.offset();
+        let target = if editor_y >= 0.0 {
+            // At the very top: the preview's top too.
+            px(0.)
+        } else {
+            let Some(line) = self.editor_top_line(cx) else { return };
+            let Some(y) = y_for_line(blocks, line) else { return };
+            offset.y - (px(y) - scroll.bounds().top())
+        };
+        offset.y = target.min(px(0.)).max(-scroll.max_offset().y);
+        if (offset.y - scroll.offset().y).abs() > px(0.5) {
+            scroll.set_offset(offset);
+            window.refresh();
+        }
+    }
+
+    /// Scroll the editor to the preview's position. The editor scrolls by
+    /// pixels, and a line far off screen hasn't been laid out yet, so the
+    /// first move may be an estimate; `attempts` more frames refine it.
+    fn editor_follow_preview(
+        &mut self,
+        blocks: &[Block],
+        attempts: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scroll = self.preview_scroll.clone();
+        let line = if scroll.offset().y >= px(0.) {
+            0.0
+        } else {
+            let Some(line) = line_at(blocks, f32::from(scroll.bounds().top())) else { return };
+            line
+        };
+        let (row, frac) = (line.floor() as usize, line.fract());
+        let settled = self.editor.update(cx, |e, cx| {
+            let top = e.input_bounds().top();
+            let current = e.scroll_offset();
+            let new_y = match e.row_bounds(row) {
+                Some(b) => current.y - (b.top() - top) - b.size.height * frac,
+                None => {
+                    let line_height = e.line_height().unwrap_or(px(20.));
+                    -(line_height * line)
+                }
+            };
+            let new_y = new_y.min(px(0.));
+            let close = (new_y - current.y).abs() <= px(0.5);
+            if !close {
+                e.set_scroll_offset(point(current.x, new_y), cx);
+            }
+            close && e.row_bounds(row).is_some()
+        });
+        self.scroll_sync.last_editor_y = Some(f32::from(self.editor.read(cx).scroll_offset().y));
+        if !settled && attempts > 0 {
+            cx.on_next_frame(window, move |this, window, cx| {
+                if this.scroll_sync.leader == Some(Leader::Preview)
+                    && let Some(blocks) = this.preview_blocks(cx)
+                {
+                    this.editor_follow_preview(&blocks, attempts - 1, window, cx);
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: a glob would bring in gpui_kit's `test` macro.
+    use super::{Block, line_at, line_of, line_starts, y_for_line};
+
+    /// A heading (line 0, 40 px), a tall image (line 2, 400 px) and a
+    /// paragraph (lines 4-7, 120 px), with gaps between them.
+    fn blocks() -> Vec<Block> {
+        vec![
+            Block { lines: (0.0, 1.0), top: 100.0, height: 40.0 },
+            Block { lines: (2.0, 3.0), top: 160.0, height: 400.0 },
+            Block { lines: (4.0, 8.0), top: 580.0, height: 120.0 },
+        ]
+    }
+
+    #[test]
+    fn preview_height_to_source_line() {
+        let b = blocks();
+        assert_eq!(line_at(&b, 50.0), Some(0.0), "above the first block");
+        assert_eq!(line_at(&b, 120.0), Some(0.5), "half way down the heading");
+        assert_eq!(line_at(&b, 360.0), Some(2.5), "half way down the image");
+        assert_eq!(line_at(&b, 150.0), Some(2.0), "a gap goes to the next block");
+        assert_eq!(line_at(&b, 640.0), Some(6.0));
+        assert_eq!(line_at(&[], 0.0), None);
+    }
+
+    #[test]
+    fn source_line_to_preview_height() {
+        let b = blocks();
+        assert_eq!(y_for_line(&b, 0.0), Some(100.0));
+        assert_eq!(y_for_line(&b, 2.5), Some(360.0), "inside the image");
+        assert_eq!(y_for_line(&b, 3.5), Some(560.0), "a blank line after a block");
+        assert_eq!(y_for_line(&b, 6.0), Some(640.0));
+    }
+
+    #[test]
+    fn round_trip() {
+        let b = blocks();
+        for line in [0.25, 2.0, 2.75, 4.0, 5.5, 7.9] {
+            let y = y_for_line(&b, line).unwrap();
+            assert!((line_at(&b, y).unwrap() - line).abs() < 1e-4, "line {line}");
+        }
+    }
+
+    #[test]
+    fn lines() {
+        let starts = line_starts("a\nbc\n\nd");
+        assert_eq!(starts, vec![0, 2, 5, 6]);
+        assert_eq!(line_of(&starts, 0), 0.0);
+        assert_eq!(line_of(&starts, 3), 1.0);
+        assert_eq!(line_of(&starts, 6), 3.0);
+    }
+}

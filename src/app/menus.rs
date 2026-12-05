@@ -130,6 +130,8 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             check("Split", Box::new(ShowSplit), layout == Layout::Split),
             check("Read", Box::new(ShowRead), layout == Layout::Read),
             MenuItem::separator(),
+            check("Sync Scrolling", Box::new(ToggleSyncScrolling), settings.sync_scrolling),
+            MenuItem::separator(),
             MenuItem::submenu(Menu::new("Reading Width").items([
                 check("Readable", Box::new(WidthReadable), width == ReadingWidth::Readable),
                 check("Wide", Box::new(WidthWide), width == ReadingWidth::Wide),
