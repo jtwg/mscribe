@@ -32,7 +32,7 @@ use crate::{
     input::Selection,
     text::TextViewMultiClickKind,
     text::node::LinkMark,
-    text::range_highlight::RevealAt,
+    text::range_highlight::{RangePaint, RevealAt},
     text::selection::word_range_at,
     text::state::LineSpan,
     text::text_view::{LinkClickHandlerFn, handle_link_click},
@@ -402,8 +402,9 @@ pub(super) struct Inline {
     /// inline flow: the whole paragraph, as its first and last rows.
     paragraph_rows: Option<ParagraphRows>,
     selection_source: Option<(Arc<Mutex<InlineState>>, Range<usize>)>,
-    /// Range highlight backgrounds, painted behind the text.
-    range_backgrounds: Vec<(Range<usize>, Hsla)>,
+    /// Range highlight backgrounds, painted behind the text, and the text
+    /// colours some of them set (mscribe patch).
+    range_backgrounds: Vec<(Range<usize>, RangePaint)>,
     /// The start of a pending reveal, when it is in this text.
     reveal: Option<RevealAt>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -728,7 +729,7 @@ impl Inline {
                         .into_iter()
                         .filter_map(|(range, color)| {
                             let (lo, hi) = (range.start.max(start), range.end.min(end));
-                            (lo < hi).then(|| (lo - start..hi - start, color))
+                            (lo < hi).then(|| (lo - start..hi - start, RangePaint::background(color)))
                         }),
                 );
             return;
@@ -737,7 +738,11 @@ impl Inline {
             return;
         };
         sink.report(key, self.styled_text.layout());
-        self.range_backgrounds.extend(sink.backgrounds(key));
+        self.range_backgrounds.extend(
+            sink.backgrounds(key)
+                .into_iter()
+                .map(|(range, color)| (range, RangePaint::background(color))),
+        );
     }
 
     /// Hands the shaped text to the next frame (see [`RetainedLayout`]).
@@ -858,7 +863,7 @@ impl Inline {
 
     /// Paint `backgrounds` behind the text. They are not part of the text
     /// runs, so changing them does not shape the text again.
-    pub(super) fn range_backgrounds(mut self, backgrounds: Vec<(Range<usize>, Hsla)>) -> Self {
+    pub(super) fn range_backgrounds(mut self, backgrounds: Vec<(Range<usize>, RangePaint)>) -> Self {
         self.range_backgrounds = backgrounds;
         self
     }
@@ -1189,7 +1194,8 @@ impl Inline {
         );
         let origin = text_layout.bounds().origin;
         let line_height = text_layout.line_height();
-        for (range, color) in &self.range_backgrounds {
+        for (range, paint) in &self.range_backgrounds {
+            let color = &paint.background;
             for (row, left, right) in range_boxes(&glyphs, range.clone()) {
                 window.paint_quad(gpui::fill(
                     Bounds::from_corners(
@@ -1231,13 +1237,27 @@ impl Element for Inline {
             .lock()
             .ok()
             .and_then(|state| state.hovered_link.clone());
+        // mscribe patch: range highlights that set a text colour recolour
+        // their text, layered over the marks as an editor host's are.
+        let foregrounds: Vec<(Range<usize>, Hsla)> = self
+            .range_backgrounds
+            .iter()
+            .filter_map(|(range, paint)| paint.foreground.map(|color| (range.clone(), color)))
+            .collect();
+        let recolored;
+        let highlights: &[(Range<usize>, InlineHighlight)] = if foregrounds.is_empty() {
+            &self.highlights
+        } else {
+            recolored = foreground_highlights(self.highlights.clone(), &self.text, 0, &foregrounds);
+            &recolored
+        };
         let runs = match hovered_link {
             Some((range, color)) => text_runs(
                 self.text.len(),
                 &text_style,
-                &hovered_link_highlights(&self.highlights, &range, color),
+                &hovered_link_highlights(highlights, &range, color),
             ),
-            None => text_runs(self.text.len(), &text_style, &self.highlights),
+            None => text_runs(self.text.len(), &text_style, highlights),
         };
 
         // Reuse the previous frame's shaped text when it was shaped from the

@@ -11,7 +11,7 @@ crate through `[patch.crates-io]`.
 them: where each part of the document is in the preview (for Split view's
 scroll sync), and a way to scroll the editor to a position without moving
 the selection (for Vim's Visual mode). It also carries one bug fix in the
-editor's line wrapping.
+editor's line wrapping, and lets preview highlights recolour their text.
 
 **What changed** (marked "mscribe patch" in the code):
 
@@ -34,6 +34,15 @@ editor's line wrapping.
   a line per character, on every settings change). Replacing the text before
   that layout drops any rows anyway, and the first layout wraps from scratch.
   Tested by `new_text_in_an_editor_never_shown_lays_out`.
+- `src/text/range_highlight.rs`, `inline.rs`, `inline_flow.rs`, `node.rs`:
+  range highlights in the preview can set a text colour as well as a
+  background (`RangeHighlight::with_foreground`), so Find can invert its
+  current match, which a background alone can't make readable in every
+  theme. Each highlight's per-leaf entry becomes a `RangePaint` (background,
+  optional text colour) on the paths that already carry the backgrounds;
+  before layout, `Inline` layers the text colours over its marks with the
+  crate's own `foreground_highlights`, as an editor host's are, the way
+  link hover recolours a link. Backgrounds paint as before.
 
 Nothing else differs from the published crate. To see the exact changes:
 

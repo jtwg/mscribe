@@ -179,6 +179,8 @@ impl Eq for RenderedText {}
 pub struct RangeHighlight {
     range: Range<usize>,
     background: Hsla,
+    /// mscribe patch: the text colour over the range, if it changes.
+    foreground: Option<Hsla>,
 }
 
 impl RangeHighlight {
@@ -187,7 +189,22 @@ impl RangeHighlight {
         Self {
             range,
             background: background.into(),
+            foreground: None,
         }
+    }
+
+    /// mscribe patch: also draw the range's text in `color`, as the
+    /// highlighted text in a find bar's current match is (inverse video).
+    /// Changing the text colour lays the text out again; the width of the
+    /// text is unchanged. Where text colours overlap, the later one wins.
+    pub fn with_foreground(mut self, color: impl Into<Hsla>) -> Self {
+        self.foreground = Some(color.into());
+        self
+    }
+
+    /// The text colour over the range, if the highlight changes it.
+    pub fn foreground(&self) -> Option<Hsla> {
+        self.foreground
     }
 
     pub fn range(&self) -> Range<usize> {
@@ -630,7 +647,22 @@ fn paragraph_source_end(paragraph: &Paragraph) -> Option<usize> {
 pub(crate) struct RangeHighlightFrame {
     /// Sorted by key. A leaf's backgrounds keep the order the application
     /// gave them in, so a later one paints over an earlier one.
-    leaves: Vec<(TextLeafKey, Vec<(Range<usize>, Hsla)>)>,
+    leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)>,
+}
+
+/// mscribe patch: what a range highlight paints over one range of a leaf:
+/// its background, and its text colour if it changes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RangePaint {
+    pub(crate) background: Hsla,
+    pub(crate) foreground: Option<Hsla>,
+}
+
+impl RangePaint {
+    /// Just a background, as an editor host's decorations are.
+    pub(crate) fn background(background: Hsla) -> Self {
+        Self { background, foreground: None }
+    }
 }
 
 impl RangeHighlightFrame {
@@ -648,13 +680,19 @@ impl RangeHighlightFrame {
             pieces.extend(
                 leaf_ranges
                     .into_iter()
-                    .map(|(key, range)| (key, range, highlight.background)),
+                    .map(|(key, range)| {
+                        let paint = RangePaint {
+                            background: highlight.background,
+                            foreground: highlight.foreground,
+                        };
+                        (key, range, paint)
+                    }),
             );
         }
 
         // Stable, so each leaf keeps the application's order.
         pieces.sort_by_key(|(key, _, _)| *key);
-        let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, Hsla)>)> = Vec::new();
+        let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)> = Vec::new();
         for (key, range, background) in pieces {
             match leaves.last_mut() {
                 Some((last, backgrounds)) if *last == key => backgrounds.push((range, background)),
@@ -664,8 +702,8 @@ impl RangeHighlightFrame {
         Ok((!leaves.is_empty()).then_some(Self { leaves }))
     }
 
-    /// The backgrounds of leaf `key`, in its rendered byte space.
-    pub(crate) fn backgrounds(&self, key: TextLeafKey) -> &[(Range<usize>, Hsla)] {
+    /// The backgrounds (and text colours) of leaf `key`, in its rendered byte space.
+    pub(crate) fn backgrounds(&self, key: TextLeafKey) -> &[(Range<usize>, RangePaint)] {
         self.leaves
             .binary_search_by_key(&key, |(leaf, _)| *leaf)
             .map_or(&[], |ix| self.leaves[ix].1.as_slice())
