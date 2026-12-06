@@ -5,3 +5,5 @@
 # U+202E, so it is never committed.
 samples/security/*fdp.command
 vendor/*/target/
+# The mscribe.dev website, kept outside the repository (uploaded by hand).
+/site/
