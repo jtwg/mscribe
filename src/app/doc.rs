@@ -8,6 +8,7 @@
 //! It tells the window what concerns it through `DocEvent`s.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -875,6 +876,11 @@ impl DocView {
         let tooltip_base = base.clone();
         // Images may come only from the document's folder and the sidebar folders.
         let image_roots: Vec<PathBuf> = base.iter().cloned().chain(self.folder_paths.iter().cloned()).collect();
+        let image = allowed_image(base.clone(), image_roots);
+        let preview_image = image.clone();
+        // A popped-out table follows links and loads images by the same rules.
+        let table_view = view.clone();
+        let table_base = base.clone();
         let scroll = self.preview_scroll.clone();
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
@@ -906,15 +912,7 @@ impl DocView {
                     .link_tooltip(move |href, window, cx| {
                         Tooltip::new(links::describe(href, tooltip_base.as_deref())).build(window, cx)
                     })
-                    .image_source(move |uri| match links::image_decision(uri.as_ref(), base.as_deref(), &image_roots) {
-                        links::ImageDecision::Local(path) => ImageSource::from(path),
-                        links::ImageDecision::Data => ImageSource::from(uri.clone()),
-                        // Web images and anything outside the allowed folders
-                        // show nothing, whatever GPUI could fetch.
-                        links::ImageDecision::Blocked => {
-                            ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked"))
-                        }
-                    })
+                    .image_source(move |uri| preview_image(uri))
                     .on_reveal(move |bounds, window, _| {
                         // Bring the heading near the top of the preview.
                         let top = scroll.bounds().top();
@@ -926,6 +924,7 @@ impl DocView {
                     })
                     .table_actions(move |table: &TableData, _, _| {
                         let table = table.clone();
+                        let (view, base, image) = (table_view.clone(), table_base.clone(), image.clone());
                         let info = format!(
                             "{} columns · {} rows · scroll sideways if cut off",
                             table.headers.len(),
@@ -935,13 +934,27 @@ impl DocView {
                             .justify_between()
                             .items_center()
                             .child(div().text_xs().text_color(muted).child(info))
-                            .child(
-                                Button::new("pop-out")
-                                    .label("Open in Window ↗")
-                                    .xsmall()
-                                    .outline()
-                                    .on_click(move |_, _, cx| crate::table_window::open(table.clone(), cx)),
-                            )
+                            .child(Button::new("pop-out").label("Open in Window ↗").xsmall().outline().on_click(
+                                move |_, window, cx| {
+                                    // Links are followed by this document, in its window.
+                                    let handle = window.window_handle();
+                                    let view = view.clone();
+                                    let base = base.clone();
+                                    let links = crate::table_window::TableLinks {
+                                        follow: Arc::new(move |href: &str, cx: &mut App| {
+                                            let href = href.to_string();
+                                            let view = view.clone();
+                                            let _ = handle.update(cx, move |_, window, cx| {
+                                                window.activate_window();
+                                                view.update(cx, |this, cx| this.follow_link(&href, window, cx)).ok();
+                                            });
+                                        }),
+                                        describe: Arc::new(move |href: &str| links::describe(href, base.as_deref())),
+                                        image: image.clone(),
+                                    };
+                                    crate::table_window::open(table.clone(), links, cx)
+                                },
+                            ))
                     }),
             );
 
@@ -1069,4 +1082,15 @@ impl Render for DocView {
             // Over the document.
             .children(review)
     }
+}
+
+/// Where the preview's (and its table windows') images may load from: the
+/// document's folder and the sidebar folders. Web images and anything
+/// outside those folders show nothing, whatever GPUI could fetch.
+fn allowed_image(base: Option<PathBuf>, roots: Vec<PathBuf>) -> crate::table_window::ImageRule {
+    Arc::new(move |uri: &SharedUri| match links::image_decision(uri.as_ref(), base.as_deref(), &roots) {
+        links::ImageDecision::Local(path) => ImageSource::from(path),
+        links::ImageDecision::Data => ImageSource::from(uri.clone()),
+        links::ImageDecision::Blocked => ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked")),
+    })
 }

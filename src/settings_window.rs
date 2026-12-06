@@ -83,7 +83,11 @@ fn theme_items(imported: &[(String, String)]) -> Vec<ThemeItem> {
         .chain(
             imported
                 .iter()
-                .map(|(id, name)| ThemeItem { label: name.clone().into(), value: ThemeChoice::Imported(id.clone()) }),
+                // Names come from imported files: shown safely, as titles are (review #23).
+                .map(|(id, name)| ThemeItem {
+                    label: crate::links::display_safe(name).into(),
+                    value: ThemeChoice::Imported(id.clone()),
+                }),
         )
         .collect()
 }
@@ -506,10 +510,13 @@ impl SettingsWindow {
                     .child(sample_box(
                         "Reading",
                         div().font_family(reading_family).text_size(px(14.)).line_height(relative(1.45)).child(
-                            TextView::markdown("theme-sample", THEME_SAMPLE).style(
-                                TextViewStyle::default()
-                                    .heading_font_size(|level, _| px(14. * fonts::heading_scale(level))),
-                            ),
+                            TextView::markdown("theme-sample", THEME_SAMPLE)
+                                .style(
+                                    TextViewStyle::default()
+                                        .heading_font_size(|level, _| px(14. * fonts::heading_scale(level))),
+                                )
+                                // The sample's link goes nowhere (review #22).
+                                .on_link_click(|_, _, _, _| {}),
                         ),
                         cx,
                     ))
@@ -673,5 +680,12 @@ mod tests {
         assert_eq!(labels, ["Match System", "Light", "Dark", "Theme 00"]);
         assert_eq!(items[0].value, ThemeChoice::System);
         assert_eq!(items[42].value, ThemeChoice::Imported("id-39".into()));
+    }
+
+    #[test]
+    fn imported_theme_names_are_shown_safely() {
+        // A right-to-left override would make "Dark\u{202E}txt.exe" read backwards.
+        let items = theme_items(&[("x".into(), "Dark\u{202E}exe.txt".into())]);
+        assert_eq!(items[3].label.as_ref(), "Dark<U+202E>exe.txt");
     }
 }
