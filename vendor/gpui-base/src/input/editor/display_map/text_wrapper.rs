@@ -585,11 +585,15 @@ impl TextWrapper {
     #[inline]
     pub(crate) fn set_default_text(&mut self, text: &Rope) {
         self.text = text.clone();
-        // mscribe patch: rows wrapped before the first layout (turning soft wrap on, say)
-        // were for the old text. Kept, they outlived it: the first layout of a shorter text
-        // replaced only as many rows as the new text has, and read past its end.
-        self.lines = SumTree::new(&());
-        self.version = self.version.wrapping_add(1);
+        // mscribe patch: rows wrapped before the first layout were for the old text. Kept,
+        // they outlived it: the first layout of a shorter text replaced only as many rows as
+        // the new text has, and read past its end. (Nothing wraps before the first layout
+        // now, but an empty start is what the first layout expects.) After it, the rows are
+        // the layout's, and are kept.
+        if !self._initialized {
+            self.lines = SumTree::new(&());
+            self.version = self.version.wrapping_add(1);
+        }
     }
 
     /// Get reference to the rope text.
@@ -686,6 +690,12 @@ impl TextWrapper {
 
         let width_only = self.wrap_width.is_some() && wrap_width.is_some();
         self.wrap_width = wrap_width;
+        // mscribe patch: before the first layout there are no rows to redo; that layout wraps
+        // with the settings stored here.
+        if !self._initialized {
+            return;
+        }
+
         let text = self.text.clone();
         let Some(width) = wrap_width.filter(|_| width_only) else {
             self.update_wrapped(&text, &(0..text.len()), &text, Reuse::Nothing, cx);
@@ -744,6 +754,11 @@ impl TextWrapper {
         }
 
         self.wrapping_indent = wrapping_indent;
+        // mscribe patch: before the first layout there are no rows to redo; that layout wraps
+        // with the settings stored here.
+        if !self._initialized {
+            return;
+        }
         self.update_all(&self.text.clone(), cx);
     }
 
@@ -755,6 +770,11 @@ impl TextWrapper {
 
         self.tab_size = tab_size;
         self.char_widths.clear();
+        // mscribe patch: before the first layout there are no rows to redo; that layout wraps
+        // with the settings stored here.
+        if !self._initialized {
+            return true;
+        }
         self.update_all(&self.text.clone(), cx);
         true
     }
@@ -773,6 +793,11 @@ impl TextWrapper {
         self.font_size = font_size;
         self.monospace = None;
         self.char_widths.clear();
+        // mscribe patch: before the first layout there are no rows to redo; that layout wraps
+        // with the settings stored here.
+        if !self._initialized {
+            return;
+        }
         self.update_all(&self.text.clone(), cx);
     }
 
@@ -1078,6 +1103,11 @@ impl TextWrapper {
             }
         }
         self.inline_metrics = metrics;
+        // mscribe patch: before the first layout there are no rows to redo; that layout wraps
+        // with the settings stored here.
+        if !self._initialized {
+            return;
+        }
         let text = self.text.clone();
         let mut rows: Vec<usize> = affected
             .iter()

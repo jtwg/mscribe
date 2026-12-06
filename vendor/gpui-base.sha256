@@ -93,7 +93,7 @@ eeb3f7af54fc95903d6cb73eb5fa245559a166582c73cd8dec063520ad081d01  ./src/input/ed
 eec1877a50b30e067c49862bbff81b376092127af92de899516d14daffa17747  ./src/input/editor/display_map/inline_line.rs
 e171c707abce1c5f466575d54aaa5b5cbc920590a02cfad94c5188db4e3f0254  ./src/input/editor/display_map/mod.rs
 9d1a9e2dc0fda145bd44df5c1ef0b150621f6d01d12a2695924560bdedb9d0f1  ./src/input/editor/display_map/spacer_map.rs
-55eaff7fd1cc63c9d3fe501a545599463293ef536b7bd6943544a24b8269c67c  ./src/input/editor/display_map/text_wrapper.rs
+c7504ac175a8719d26c9c7607874d6348fa29cb959d2b2db8fe1f7069e769c3a  ./src/input/editor/display_map/text_wrapper.rs
 02c635d9d8d7701f49b7cbd4ac26394c09e75b9f3797de1ea60578425ce017f0  ./src/input/editor/display_map/text_wrapper/char_widths.rs
 5edfe663a4cea90169807d944eacdaab74175364dc76d200415fd6531b57a82c  ./src/input/editor/display_map/text_wrapper/char_widths/tests.rs
 1adc41e960623c575854d3eb552d88ccb4607b13b085c54c2d8f739424aecd4a  ./src/input/editor/display_map/text_wrapper/measurements.rs

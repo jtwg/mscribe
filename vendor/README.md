@@ -28,9 +28,12 @@ editor's line wrapping.
   given soft-wrap rows for its text anyway, at zero width, when settings
   were applied. Replacing that text kept the rows, and the first layout of
   a shorter text crashed reading past its end (opening a TOML file from the
-  Read view did it). Replacing the text before the first layout now drops
-  those rows, and the first layout wraps from scratch. Tested by
-  `new_text_in_an_editor_never_shown_lays_out`.
+  Read view did it). Now nothing is wrapped before the first layout: font,
+  width, tab size, indent and inline-size changes are stored, and the first
+  layout wraps once with them (this also saves rewrapping hidden documents,
+  a line per character, on every settings change). Replacing the text before
+  that layout drops any rows anyway, and the first layout wraps from scratch.
+  Tested by `new_text_in_an_editor_never_shown_lays_out`.
 
 Nothing else differs from the published crate. To see the exact changes:
 

@@ -128,6 +128,10 @@ fn new_text_in_an_editor_never_shown_lays_out(cx: &mut TestAppContext) {
         state.update(cx, |e, cx| e.set_soft_wrap(true, window, cx));
     });
     VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+    // Nothing is wrapped while hidden (review #21): no rows at all, rather
+    // than one per character at zero width.
+    let hidden_rows = cx.read(|cx| state.read(cx).display_map().wrap_row_count());
+    assert_eq!(hidden_rows, 0, "a hidden editor was wrapped");
     VisualTestContext::update(cx, |window, cx| {
         state.update(cx, |e, cx| e.set_highlighter("toml", cx));
         state.update(cx, |e, cx| e.set_value(short, window, cx));
