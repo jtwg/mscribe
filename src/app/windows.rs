@@ -296,9 +296,13 @@ impl MainWindow {
                     }
                 }
             }
-            // What's left was removed in the other window: stop its scans.
+            // What's left was removed in the other window: stop its scans, and
+            // a Find in Files walk here, which may be going through it.
             for removed in &self.folders {
                 removed.stop_scan();
+            }
+            if !self.folders.is_empty() {
+                self.stop_files_search();
             }
             self.folders = folders;
             self.settings = new.clone();
