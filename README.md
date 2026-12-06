@@ -2,6 +2,8 @@
 
 A Markdown reader and editor for macOS.
 
+![mscribe in Split view: Markdown source on the left, the rendered page with a chart and a table on the right](docs/screenshots/01-split.png)
+
 - **Open any folder.** Add as many folders as you like, from anywhere on your Mac.
   The sidebar lists the Markdown and other text files inside them (notes, code,
   config files), and you can create, rename, duplicate, move and trash files there.
@@ -22,6 +24,20 @@ A Markdown reader and editor for macOS.
   macOS Terminal themes (`.terminal` files): see [Themes](#themes).
 
 mscribe is written in Rust with [GPUI Kit](https://gpui-kit.com).
+
+## Screenshots
+
+Wide tables scroll sideways, or open in their own window:
+
+![A 19-column sowing calendar in Read view, cut off on the right, with "Open in Window" below it](docs/screenshots/02-wide-table.png)
+
+Folders in the sidebar, and two documents side by side, each with its own tabs:
+
+![The sidebar with two folders expanded, a recipe rendered on the left and Rust source on the right](docs/screenshots/03-sidebar-tabs.png)
+
+Find searches the source and the rendered page together; the current match is inverted in both:
+
+![Find for "build" with match 2 of 5 highlighted in the source and the preview](docs/screenshots/04-find.png)
 
 ## Installing
 
