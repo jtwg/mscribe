@@ -280,6 +280,8 @@ impl MarkdownPalette {
                 "caret": h(self.cursor),
                 "selection.background": h(self.selection),
                 "link": h(self.link),
+                // Find highlights its matches in the theme's yellow.
+                "base.yellow": h(self.marker),
                 "link.hover": h(self.link.mix(fg, 0.3)),
                 "link.active": h(self.link),
                 "muted.background": h(raised),
