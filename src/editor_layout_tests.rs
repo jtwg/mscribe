@@ -94,3 +94,49 @@ fn preview_line_height_follows_its_container(cx: &mut TestAppContext) {
     println!("preview: 1.25 -> {tight:?}, 2.0 -> {loose:?}, difference {grew:?}");
     assert!((grew - px(120.)).abs() < px(2.), "difference {grew:?}");
 }
+
+/// An editor that's never been on screen (a Markdown document in the Read
+/// view) has no width yet. Turning soft wrap on then (settings are applied
+/// to every document) wrapped its text at zero width; replacing the text
+/// kept those rows, and the first layout of the new, shorter text read
+/// past its end and crashed. Opening driftwood.toml from Read view did it.
+#[gpui_kit::test]
+fn new_text_in_an_editor_never_shown_lays_out(cx: &mut TestAppContext) {
+    struct Shown {
+        state: Entity<EditorState>,
+        visible: bool,
+    }
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let d = div().size_full();
+            if self.visible { d.child(Editor::new(&self.state).text_size(px(14.))) } else { d }
+        }
+    }
+
+    cx.update(gpui_kit::component::init);
+    let mut state = None;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| EditorState::new(window, cx).language("markdown").soft_wrap(true).line_number(true));
+        state = Some(editor.clone());
+        Shown { state: editor, visible: false }
+    });
+    let state = state.unwrap();
+    let long: String = (0..60).map(|i| format!("Line {i} of a Markdown document\n\n")).collect();
+    let short = "title = \"notes\"\n\n[search]\nenabled = true\n";
+    VisualTestContext::update(cx, |window, cx| {
+        state.update(cx, |e, cx| e.set_value(long, window, cx));
+        state.update(cx, |e, cx| e.set_soft_wrap(true, window, cx));
+    });
+    VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+    VisualTestContext::update(cx, |window, cx| {
+        state.update(cx, |e, cx| e.set_highlighter("toml", cx));
+        state.update(cx, |e, cx| e.set_value(short, window, cx));
+        view.update(cx, |v, cx| {
+            v.visible = true;
+            cx.notify();
+        });
+    });
+    VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+    let rows = cx.read(|cx| state.read(cx).display_map().wrap_row_count());
+    assert!(rows < 20, "{rows} rows for 5 short lines");
+}

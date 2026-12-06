@@ -10,7 +10,8 @@ crate through `[patch.crates-io]`.
 **Why:** gpui-base 0.12.0 knows two things mscribe needs but doesn't expose
 them: where each part of the document is in the preview (for Split view's
 scroll sync), and a way to scroll the editor to a position without moving
-the selection (for Vim's Visual mode).
+the selection (for Vim's Visual mode). It also carries one bug fix in the
+editor's line wrapping.
 
 **What changed** (marked "mscribe patch" in the code):
 
@@ -22,6 +23,14 @@ the selection (for Vim's Visual mode).
 - `src/input/base/state.rs`: `reveal_offset()` scrolls the editor to show a
   position without moving the cursor or selection, which Vim's Visual mode
   needs (selecting scrolls to the selection's fixed end, not the moving one).
+- `src/input/editor/display_map/text_wrapper.rs`: a bug fix. An editor that
+  had never been laid out (a Markdown document in the Read view) could be
+  given soft-wrap rows for its text anyway, at zero width, when settings
+  were applied. Replacing that text kept the rows, and the first layout of
+  a shorter text crashed reading past its end (opening a TOML file from the
+  Read view did it). Replacing the text before the first layout now drops
+  those rows, and the first layout wraps from scratch. Tested by
+  `new_text_in_an_editor_never_shown_lays_out`.
 
 Nothing else differs from the published crate. To see the exact changes:
 
