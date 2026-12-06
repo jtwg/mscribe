@@ -1022,6 +1022,7 @@ fn editor_language(path: &Path) -> &'static str {
         Some("svelte") => "svelte",
         Some("astro") => "astro",
         Some("mk") => "make",
+        Some("asm" | "s") => "asm",
         _ => "text",
     }
 }
@@ -1046,6 +1047,8 @@ mod language_tests {
             ("vector.hpp", "cpp"),
             ("query.sql", "sql"),
             ("Makefile", "make"),
+            ("boot.asm", "asm"),
+            ("start.S", "asm"),
             (".zshrc", "bash"),
             (".bash_profile", "bash"),
             (".cshrc", "bash"),

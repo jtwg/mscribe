@@ -4421,6 +4421,7 @@ dependencies = [
  "similar",
  "trash",
  "tree-sitter",
+ "tree-sitter-asm",
  "tree-sitter-c-sharp",
  "tree-sitter-cmake",
  "tree-sitter-proto",
@@ -7500,6 +7501,16 @@ dependencies = [
  "regex-syntax",
  "serde_json",
  "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-asm"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743a0377253cd5505841e61ba1093a04b3a949b2b751752ff956040dda14f1bc"
+dependencies = [
+ "cc",
  "tree-sitter-language",
 ]
 

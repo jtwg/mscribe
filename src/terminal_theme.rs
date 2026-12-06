@@ -354,6 +354,8 @@ impl MarkdownPalette {
                     "function": { "color": h(self.link) },
                     "constructor": { "color": h(self.code_type) },
                     "type": { "color": h(self.code_type) },
+                    // Assembly labels (and labels in other grammars).
+                    "label": { "color": h(self.code_type) },
                     "property": { "color": h(self.heading) },
                     "attribute": { "color": h(self.heading) },
                     "tag": { "color": h(self.list_marker) },
