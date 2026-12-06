@@ -34,7 +34,8 @@ editor's line wrapping, and lets preview highlights recolour their text.
   a line per character, on every settings change). Replacing the text before
   that layout drops any rows anyway, and the first layout wraps from scratch.
   Tested by `new_text_in_an_editor_never_shown_lays_out`.
-- `src/text/range_highlight.rs`, `inline.rs`, `inline_flow.rs`, `node.rs`:
+- `src/text/range_highlight.rs`, `src/text/inline.rs`, `src/text/inline_flow.rs`,
+  `src/text/node.rs`:
   range highlights in the preview can set a text colour as well as a
   background (`RangeHighlight::with_foreground`), so Find can invert its
   current match, which a background alone can't make readable in every
@@ -47,6 +48,9 @@ editor's line wrapping, and lets preview highlights recolour their text.
   `test_support::range_highlight_text_runs`, which runs the same recolour
   step as layout (`range_foreground_highlights`) and exists only with the
   `test-support` feature.
+- `src/text/mod.rs`, `src/test_support.rs`: test-only (`test-support`
+  feature) access to that recolour step, `range_highlight_text_runs`, for
+  the tests above. Not compiled into the app.
 
 Nothing else differs from the published crate. To see the exact changes:
 
