@@ -143,3 +143,32 @@ pub use spacers::{Spacer, SpacerProvider};
 pub use spelling::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use state::*;
 pub use textarea::{Textarea, TextareaState};
+
+/// mscribe patch: how far a selection's fill moves from the background
+/// colour toward the text colour. Find's matches are stronger (mscribe's
+/// own code), so selection is the faintest mark and the others show on it.
+pub const SELECTION_STRENGTH: f32 = 0.33;
+
+/// mscribe patch: `background` moved toward `text` by `t` (0 to 1), opaque.
+pub fn selection_fill(background: gpui::Hsla, text: gpui::Hsla, t: f32) -> gpui::Hsla {
+    let (a, b) = (gpui::Rgba::from(background), gpui::Rgba::from(text));
+    gpui::Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }.into()
+}
+
+/// mscribe patch: the text colour on a mark's `block`: whichever of the
+/// theme's own two colours, `background` or `text`, stands out more against
+/// it. A faint block keeps the text colour; a strong one inverts it.
+pub fn mark_text(background: gpui::Hsla, text: gpui::Hsla, block: gpui::Hsla) -> gpui::Hsla {
+    if contrast(block, background) > contrast(block, text) { background } else { text }
+}
+
+/// WCAG contrast ratio between two opaque colours.
+pub fn contrast(x: gpui::Hsla, y: gpui::Hsla) -> f32 {
+    let lum = |c: gpui::Hsla| {
+        let c = gpui::Rgba::from(c);
+        let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    };
+    let (a, b) = (lum(x), lum(y));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}

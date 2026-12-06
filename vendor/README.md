@@ -48,6 +48,25 @@ editor's line wrapping, and lets preview highlights recolour their text.
   `test_support::range_highlight_text_runs`, which runs the same recolour
   step as layout (`range_foreground_highlights`) and exists only with the
   `test-support` feature.
+- `src/text/inline.rs` also draws the preview's selection inverted the
+  same way: the selected text laid out in its `mark_text` colour (the
+  recolour step, `layout_paints`, with highlights after it so they win) on
+  the same fill, with range highlights painted again over that fill. Tested by
+  `a_faint_selection_keeps_the_text_colour_and_a_highlight_wins_over_it`.
+- `src/input/mod.rs`, `src/input/base/state.rs`, `src/input/base/element.rs`:
+  every input (the document editor and text fields such as the find field)
+  draws its selection inverted, visible in any theme where a theme's
+  selection colour behind unchanged text could be too faint to see: a
+  fill `SELECTION_STRENGTH` (33%) of the way from the background to the
+  text colour (`selection_fill`), with the text in whichever of the two
+  colours stands out more on it (`mark_text`); both in `input/mod.rs`,
+  shared with the preview and mscribe. `InputBaseState::inverted_selection` is that as a text
+  decoration, only while the input has the keyboard in the active window and
+  isn't masked; `highlight_lines` composes it after the app's decorations,
+  so Find's stronger marks win where they overlap. The selection's outline
+  (which also covers line ends) is painted in the same fill before the text
+  backgrounds rather than after them, so it doesn't hide the match blocks. Tested by
+  `a_selection_in_the_focused_editor_is_inverted`.
 - `src/text/mod.rs`, `src/test_support.rs`: test-only (`test-support`
   feature) access to that recolour step, `range_highlight_text_runs`, for
   the tests above. Not compiled into the app.

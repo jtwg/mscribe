@@ -117,21 +117,26 @@ impl RenderOnce for Text {
 }
 
 /// mscribe patch: the text runs a piece of plain `text` is laid out with
-/// under `highlights`, through the same steps as the preview's layout, for
-/// testing that a highlight's text colour reaches the runs.
+/// under `highlights` and with `selection` selected on a page of colour
+/// `page`, through the same steps as the preview's layout, for testing that
+/// highlight and selection text colours reach the runs.
 #[cfg(feature = "test-support")]
 pub(crate) fn range_highlight_text_runs(
     text: &str,
     style: &gpui::TextStyle,
     highlights: &[RangeHighlight],
+    selection: Option<std::ops::Range<usize>>,
+    page: gpui::Hsla,
 ) -> Vec<gpui::TextRun> {
-    let paints: Vec<_> = highlights
+    let highlights: Vec<_> = highlights
         .iter()
         .map(|h| {
             let paint = range_highlight::RangePaint { background: h.background(), foreground: h.foreground() };
             (h.range(), paint)
         })
         .collect();
+    let fill = crate::input::selection_fill(page, style.color, crate::input::SELECTION_STRENGTH);
+    let paints = inline::layout_paints(&highlights, selection, crate::input::mark_text(page, style.color, fill));
     let recolored = inline::range_foreground_highlights(&[], text, &paints).unwrap_or_default();
     inline::text_runs(text.len(), style, &recolored)
 }

@@ -179,6 +179,23 @@ pub(super) fn combine_highlights(
     combined
 }
 
+/// mscribe patch: what recolours a piece of text before layout: its
+/// selection (its text in `selected_text`, see `mark_text`), then its range
+/// highlights, which win over it (Find's matches are stronger marks than a
+/// selection).
+pub(super) fn layout_paints(
+    range_backgrounds: &[(Range<usize>, RangePaint)],
+    selection: Option<Range<usize>>,
+    selected_text: Hsla,
+) -> Vec<(Range<usize>, RangePaint)> {
+    let mut paints = Vec::with_capacity(range_backgrounds.len() + 1);
+    if let Some(range) = selection.filter(|r| !r.is_empty()) {
+        paints.push((range, RangePaint { background: selected_text, foreground: Some(selected_text) }));
+    }
+    paints.extend_from_slice(range_backgrounds);
+    paints
+}
+
 /// mscribe patch: `highlights` with the text colours that `paints` (range
 /// highlights) set layered over them, as an editor host's foregrounds are;
 /// `None` when none sets one, so the highlights stay as they are.
@@ -1253,8 +1270,20 @@ impl Element for Inline {
             .ok()
             .and_then(|state| state.hovered_link.clone());
         // mscribe patch: range highlights that set a text colour recolour
-        // their text.
-        let recolored = range_foreground_highlights(&self.highlights, &self.text, &self.range_backgrounds);
+        // their text, and so does the selection, which is drawn inverted
+        // (the page's colour on the text's; see `paint`). The selection
+        // comes last, so it wins over a highlight.
+        let selection = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.selection)
+            .map(|s| s.start.min(s.end)..s.start.max(s.end));
+        let colors = &crate::Theme::global(cx).tokens.colors;
+        let fill = crate::input::selection_fill(colors.background, colors.foreground, crate::input::SELECTION_STRENGTH);
+        let selected_text = crate::input::mark_text(colors.background, colors.foreground, fill);
+        let paints = layout_paints(&self.range_backgrounds, selection, selected_text);
+        let recolored = range_foreground_highlights(&self.highlights, &self.text, &paints);
         let highlights: &[(Range<usize>, InlineHighlight)] = recolored.as_deref().unwrap_or(&self.highlights);
         let runs = match hovered_link {
             Some((range, color)) => text_runs(
@@ -1438,10 +1467,11 @@ impl Element for Inline {
         }
 
         if let Some(selection) = state.selection {
-            let color = GlobalState::global(cx)
-                .text_view_state()
-                .map(|state| state.read(cx).text_view_style.selection())
-                .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.selection);
+            // mscribe patch: the selection's fill, from the theme's own two
+            // colours (its text is coloured in `request_layout`).
+            let colors = &crate::Theme::global(cx).tokens.colors;
+            let color =
+                crate::input::selection_fill(colors.background, colors.foreground, crate::input::SELECTION_STRENGTH);
             selection_paint::visit(
                 &text_layout,
                 window.text_style().text_align,
@@ -1460,6 +1490,11 @@ impl Element for Inline {
             }
         } else {
             state.selection_rows = None;
+        }
+        // mscribe patch: range highlights (Find's matches) are stronger marks
+        // than the selection, so they're painted again over its fill.
+        if state.selection.is_some() && !self.range_backgrounds.is_empty() {
+            self.paint_range_highlights(&text_layout, window);
         }
 
         _ = text_layout.paint_foreground(window, cx);

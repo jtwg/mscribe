@@ -772,6 +772,8 @@ pub fn range_highlight_text_runs(
     text: &str,
     style: &gpui::TextStyle,
     highlights: &[crate::text::RangeHighlight],
+    selection: Option<std::ops::Range<usize>>,
+    page: gpui::Hsla,
 ) -> Vec<gpui::TextRun> {
-    crate::text::range_highlight_text_runs(text, style, highlights)
+    crate::text::range_highlight_text_runs(text, style, highlights, selection, page)
 }

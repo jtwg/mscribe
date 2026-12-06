@@ -12,10 +12,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{
-    Input, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, TextDecoration,
-    TextDecorationCollection,
-};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextDecoration, TextDecorationCollection};
 use gpui_kit::component::text::RangeHighlight;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
@@ -38,9 +35,7 @@ pub(super) struct FindState {
     /// Why the query can't be searched (an invalid regular expression).
     error: Option<String>,
     /// The editor's match highlights.
-    decorations: Option<RangeDecorationCollection>,
-    /// The editor's current match, inverted.
-    current_decoration: Option<TextDecorationCollection>,
+    decorations: Option<TextDecorationCollection>,
     /// The page and text colours the highlights were painted with: a
     /// theme change repaints them.
     painted_with: Option<(Hsla, Hsla)>,
@@ -353,14 +348,19 @@ impl DocView {
         self.find.painted_with = Some((cx.theme().background, cx.theme().foreground));
         let current = self.find.current;
 
-        let decorations: Vec<RangeDecoration> = if showing {
+        // Every match a text decoration, which fits its text exactly.
+        let decorations: Vec<TextDecoration> = if showing {
             self.find
                 .hits
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| Some(*i) != current)
-                .filter_map(|(_, h)| h.source.clone())
-                .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(colors.other))
+                .filter_map(|(i, h)| h.source.clone().map(|r| (i, r)))
+                .map(|(i, r)| {
+                    let (background, text) = colors.of(Some(i) == current);
+                    let style =
+                        HighlightStyle { color: Some(text), background_color: Some(background), ..Default::default() };
+                    TextDecoration::new(r, style)
+                })
                 .collect()
         } else {
             Vec::new()
@@ -368,30 +368,8 @@ impl DocView {
         match &self.find.decorations {
             Some(collection) => collection.set(decorations, cx),
             None if !decorations.is_empty() => {
-                let collection = self.editor.update(cx, |e, cx| e.create_range_decorations_collection(decorations, cx));
+                let collection = self.editor.update(cx, |e, cx| e.create_decorations_collection(decorations, cx));
                 self.find.decorations = Some(collection);
-            }
-            None => {}
-        }
-        // The current match, inverted.
-        let inverted: Vec<TextDecoration> = current
-            .filter(|_| showing)
-            .and_then(|i| self.find.hits.get(i))
-            .and_then(|h| h.source.clone())
-            .map(|r| {
-                let style = HighlightStyle {
-                    color: Some(colors.current_text),
-                    background_color: Some(colors.current),
-                    ..Default::default()
-                };
-                vec![TextDecoration::new(r, style)]
-            })
-            .unwrap_or_default();
-        match &self.find.current_decoration {
-            Some(collection) => collection.set(inverted, cx),
-            None if !inverted.is_empty() => {
-                let collection = self.editor.update(cx, |e, cx| e.create_decorations_collection(inverted, cx));
-                self.find.current_decoration = Some(collection);
             }
             None => {}
         }
@@ -403,11 +381,8 @@ impl DocView {
                 .enumerate()
                 .filter_map(|(i, h)| {
                     h.rendered.clone().map(|r| {
-                        if Some(i) == current {
-                            RangeHighlight::new(r, colors.current).with_foreground(colors.current_text)
-                        } else {
-                            RangeHighlight::new(r, colors.other)
-                        }
+                        let (background, text) = colors.of(Some(i) == current);
+                        RangeHighlight::new(r, background).with_foreground(text)
                     })
                 })
                 .collect()
@@ -463,6 +438,22 @@ impl DocView {
         self.find.current = None;
         self.paint_matches(cx);
         cx.notify();
+    }
+
+    /// Before the editor's text is replaced from outside (another file
+    /// opened in this tab, or the file changed on disk), drop the painted
+    /// matches and their positions. The editor stretches a decoration over
+    /// text that replaces it, so the inverted current match would flash
+    /// over the whole new document until the refresh; and the old
+    /// positions don't describe the new text. The refresh that follows the
+    /// change finds and paints the matches again.
+    pub(super) fn forget_matches_before_text_change(&mut self, cx: &mut Context<Self>) {
+        if self.find.hits.is_empty() && self.find.current.is_none() {
+            return;
+        }
+        self.find.hits.clear();
+        self.find.current = None;
+        self.paint_matches(cx);
     }
 
     /// After the document or the view changes, search again once the
@@ -590,20 +581,42 @@ mod tests {
 /// Find's highlight colours.
 #[derive(Debug)]
 struct MatchColors {
-    /// The current match: its background and its text, inverted.
-    current: Hsla,
-    current_text: Hsla,
-    /// The other matches' background.
-    other: Hsla,
+    /// The current match: background and text.
+    current: (Hsla, Hsla),
+    /// The other matches: background and text.
+    other: (Hsla, Hsla),
 }
 
+impl MatchColors {
+    fn of(&self, is_current: bool) -> (Hsla, Hsla) {
+        if is_current { self.current } else { self.other }
+    }
+}
+
+/// How far the other matches' block moves from the page toward the text
+/// colour: between the selection (`SELECTION_STRENGTH`, the faintest mark)
+/// and the current match (fully inverted), so all three tell apart even
+/// where they overlap.
+pub(super) const OTHER_MATCH_STRENGTH: f32 = 0.66;
+
 /// Only the theme's own two colours, so they work in any theme, imported
-/// ones included, with nothing to clash: the current match inverted (the
-/// page's colour on the text's), as readable as the theme itself and
-/// unmistakable; the others tinted with the text colour, which moves the
-/// page toward the text, so they're visible and stay readable.
+/// ones included, with nothing of ours to clash. The current match is
+/// inverted (page colour on text colour); the others' block is 66% of the
+/// way from the page to the text colour, with whichever of the two colours
+/// stands out more on it as their text. (A dim theme's matches are as
+/// dim as the theme: mscribe can't tell a theme is dim, and doesn't try.)
 fn match_colors(background: Hsla, text: Hsla) -> MatchColors {
-    MatchColors { current: text, current_text: background, other: text.opacity(0.20) }
+    let (page, ink) = (Rgba::from(background), Rgba::from(text));
+    let other: Hsla = mix(page, ink, OTHER_MATCH_STRENGTH).into();
+    MatchColors {
+        current: (text, background),
+        other: (other, gpui_kit::base::input::mark_text(background, text, other)),
+    }
+}
+
+/// `a` moved toward `b` by `t` (0 to 1).
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }
 }
 
 #[cfg(test)]
@@ -621,40 +634,39 @@ mod match_color_tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// `top` (translucent) painted over `under`.
-    fn over(top: Hsla, under: Rgba) -> Rgba {
-        let t = Rgba::from(top);
-        let a = t.a;
-        Rgba {
-            r: t.r * a + under.r * (1. - a),
-            g: t.g * a + under.g * (1. - a),
-            b: t.b * a + under.b * (1. - a),
-            a: 1.,
-        }
-    }
-
     #[test]
-    fn matches_are_visible_and_readable_in_themes_with_readable_text() {
-        // (name, background, text): ours, then imported themes of different kinds.
-        for (name, bg, text) in [
+    fn selection_other_matches_and_the_current_match_are_three_steps() {
+        // (name, page, text) as mscribe uses them: its own, then imported
+        // themes of every kind, dim ones included.
+        for (name, page, text) in [
             ("mscribe Light", 0xF4EEE2, 0x2D2924),
             ("mscribe Dark", 0x221F1C, 0xDAD3C7),
-            ("SynthWave", 0x262335, 0xFFFFFF),
-            ("Gruber Darker", 0x181818, 0xE4E4EF),
-            ("Black on white", 0xFFFFFF, 0x000000),
-            ("Green on black", 0x000000, 0x00FF00),
+            ("AdventureTime", 0x1F1D45, 0xF8DCC0),
+            ("Belafonte Night", 0x20111B, 0x968C83),
+            ("Gruber Darker", 0x181818, 0xE4E4E4),
+            ("Seafoam Pastel", 0x243435, 0xD4E7D4),
+            ("Solarized Darcula", 0x3D3F41, 0xD2D8D9),
+            ("Synthwave", 0x1C1A29, 0xE0E0E0),
+            ("SynthWave '84", 0x262335, 0xFFFFFF),
+            ("Tomorrow Night Bright", 0x000000, 0xEAEAEA),
         ] {
-            let (bg, text): (Rgba, Rgba) = (rgb(bg), rgb(text));
-            let c = match_colors(Hsla::from(bg), Hsla::from(text));
-            // The current match is as readable as the theme: its colours swapped.
-            let (inverted, theme) = (contrast(Rgba::from(c.current), Rgba::from(c.current_text)), contrast(bg, text));
-            assert!((inverted - theme).abs() < 0.05, "{name}: {inverted:.2} vs {theme:.2}");
-            // The others: readable, and visible on the page.
-            let other = over(c.other, bg);
-            let ratio = contrast(other, text);
-            assert!(ratio >= 4.5, "{name}: text on another match {ratio:.1}:1");
-            let d = ((other.r - bg.r).powi(2) + (other.g - bg.g).powi(2) + (other.b - bg.b).powi(2)).sqrt();
-            assert!(d >= 0.2, "{name}: other matches only {d:.2} from the page");
+            let (page, text): (Rgba, Rgba) = (rgb(page), rgb(text));
+            let c = match_colors(Hsla::from(page), Hsla::from(text));
+            let selection = gpui_kit::base::input::selection_fill(
+                Hsla::from(page),
+                Hsla::from(text),
+                gpui_kit::base::input::SELECTION_STRENGTH,
+            );
+            // The current match is inverted; the others' text is whichever theme colour reads best.
+            assert_eq!(c.current.1, Hsla::from(page), "{name}");
+            let best = gpui_kit::base::input::mark_text(Hsla::from(page), Hsla::from(text), c.other.0);
+            assert_eq!(c.other.1, best, "{name}");
+            // Each step's block is further from the page, so it reads more strongly.
+            let from_page = |h: Hsla| contrast(Rgba::from(h), page);
+            let (s, o, cur) = (from_page(selection), from_page(c.other.0), from_page(c.current.0));
+            assert!(s < o && o < cur, "{name}: selection {s:.2}, other {o:.2}, current {cur:.2}");
+            // The current match is as readable as the theme itself.
+            assert!((cur - contrast(page, text)).abs() < 0.05, "{name}");
         }
     }
 }
@@ -668,9 +680,9 @@ mod preview_recolour_tests {
     use gpui_kit::{Hsla, TextStyle, black, red, white};
 
     /// Each byte's colour, from the runs.
-    fn colours(text: &str, highlights: &[RangeHighlight]) -> Vec<Hsla> {
+    fn colours(text: &str, highlights: &[RangeHighlight], selection: Option<std::ops::Range<usize>>) -> Vec<Hsla> {
         let style = TextStyle { color: black(), ..Default::default() };
-        let runs = range_highlight_text_runs(text, &style, highlights);
+        let runs = range_highlight_text_runs(text, &style, highlights, selection, white());
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len(), "runs cover the text");
         runs.iter().flat_map(|r| std::iter::repeat_n(r.color, r.len)).collect()
     }
@@ -678,7 +690,7 @@ mod preview_recolour_tests {
     #[test]
     fn a_highlight_with_a_text_colour_recolours_only_its_range() {
         let text = "Find the build here";
-        let colours = colours(text, &[RangeHighlight::new(9..14, white()).with_foreground(red())]);
+        let colours = colours(text, &[RangeHighlight::new(9..14, white()).with_foreground(red())], None);
         for (i, colour) in colours.iter().enumerate() {
             let expected = if (9..14).contains(&i) { red() } else { black() };
             assert_eq!(*colour, expected, "byte {i} ({:?})", &text[i..i + 1]);
@@ -686,8 +698,71 @@ mod preview_recolour_tests {
     }
 
     #[test]
+    fn a_faint_selection_keeps_the_text_colour_and_a_highlight_wins_over_it() {
+        // "the build" selected on a white page; "build" is also Find's match (red text).
+        let text = "Find the build here";
+        let colours = colours(text, &[RangeHighlight::new(9..14, black()).with_foreground(red())], Some(5..14));
+        for (i, colour) in colours.iter().enumerate() {
+            // A faint selection keeps the text colour (black stands out more on its light fill).
+            let expected = if (9..14).contains(&i) { red() } else { black() };
+            assert_eq!(*colour, expected, "byte {i} ({:?})", &text[i..i + 1]);
+        }
+    }
+
+    #[test]
     fn a_background_only_highlight_leaves_the_text_alone() {
-        let colours = colours("Find the build here", &[RangeHighlight::new(9..14, white())]);
+        let colours = colours("Find the build here", &[RangeHighlight::new(9..14, white())], None);
         assert!(colours.iter().all(|c| *c == black()));
+    }
+}
+
+/// Opening another file in a tab with Find open: the old matches mustn't be
+/// stretched over the new text (the inverted current match flashed over the
+/// whole document until the refresh).
+#[cfg(test)]
+mod text_change_tests {
+    use crate::app::MainWindow;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::time::Duration;
+
+    #[gpui_kit::test]
+    fn opening_another_file_drops_the_old_matches_first(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx): (_, &mut VisualTestContext) =
+            cx.add_window_view(|window, cx| MainWindow::new(None, false, window, cx));
+        let dir = std::env::temp_dir().join(format!("mscribe-find-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+        std::fs::write(&a, "# A\n\nOne theme, two theme.\n").unwrap();
+        std::fs::write(&b, "# B\n\nA longer document with nothing in it that matches the search at all.\n").unwrap();
+
+        let doc = view.read_with(cx, |this, _| this.doc().clone());
+        doc.update_in(cx, |d, window, cx| {
+            d.load_file(a.clone(), window, cx);
+            d.open_find_bar(Some("theme".into()), window, cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        let painted =
+            doc.read_with(cx, |d, cx| d.find.decorations.as_ref().map(|c| c.get_ranges(cx)).unwrap_or_default());
+        assert_eq!(painted.len(), 2, "both matches are painted in a.md");
+
+        // Open b.md in the same tab, and look before Find's refresh runs.
+        doc.update_in(cx, |d, window, cx| d.load_file(b.clone(), window, cx));
+        let (current, others) = doc.read_with(cx, |d, cx| {
+            let all = d.find.decorations.as_ref().map(|c| c.get_ranges(cx)).unwrap_or_default();
+            (all.clone(), all)
+        });
+        assert!(current.is_empty(), "the old current match was kept over the new text: {current:?}");
+        assert!(others.is_empty(), "old matches were kept over the new text: {others:?}");
+
+        // The refresh finds nothing in b.md.
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        let current =
+            doc.read_with(cx, |d, cx| d.find.decorations.as_ref().map(|c| c.get_ranges(cx)).unwrap_or_default());
+        assert!(current.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

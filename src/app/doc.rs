@@ -368,6 +368,7 @@ impl DocView {
                 // Markdown gets the preview; other text files open editor-only.
                 self.plain_text = !library::is_markdown(&path);
                 let language = editor_language(&path);
+                self.forget_matches_before_text_change(cx);
                 self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document starts in Normal mode; command history carries over.
@@ -463,6 +464,7 @@ impl DocView {
         let (range, with) = crate::vim::diff_edit(&old, &text);
         self.disk_text = Some(text);
         self.disk_notice = None;
+        self.forget_matches_before_text_change(cx);
         self.editor.update(cx, |e, cx| {
             e.set_selected_range(range, cx);
             e.replace(with, window, cx);
@@ -1150,5 +1152,48 @@ mod anchor_tests {
         assert_eq!(anchor_action(Some(b), Some(a)), AnchorAction::Open(PathBuf::from("/notes/a.md")));
         // Popped out of an unsaved document, which has since been replaced.
         assert_eq!(anchor_action(Some(b), None), AnchorAction::Nothing);
+    }
+}
+
+/// The source pane's selection is drawn inverted while it has the keyboard
+/// (by the patched gpui-base, as in every text field; vendor/README.md).
+#[cfg(test)]
+mod selection_tests {
+    use crate::app::MainWindow;
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    #[gpui_kit::test]
+    fn a_selection_in_the_focused_editor_is_inverted(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx): (_, &mut VisualTestContext) =
+            cx.add_window_view(|window, cx| MainWindow::new(None, false, window, cx));
+        let doc = view.read_with(cx, |this, _| this.doc().clone());
+        doc.update_in(cx, |d, window, cx| {
+            d.editor.update(cx, |e, cx| {
+                e.set_value("Find the build here", window, cx);
+                e.set_selected_range(5..14, cx);
+                e.focus(window, cx);
+            });
+            // Unsaved text, so the editor is shown (and gets its colours) rather than the welcome.
+            d.update_dirty(window, cx);
+        });
+        // A test window isn't active until it's activated, as a real one is when in front.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+        let inverted = doc.update_in(cx, |d, window, cx| d.editor.read(cx).inverted_selection(window));
+        let inverted = inverted.expect("the selection is inverted");
+        assert_eq!(inverted.range, 5..14);
+        let (page, text) = cx.update(|_, cx| (cx.theme().background, cx.theme().foreground));
+        let fill = gpui_kit::base::input::selection_fill(page, text, gpui_kit::base::input::SELECTION_STRENGTH);
+        let selected_text = gpui_kit::base::input::mark_text(page, text, fill);
+        assert_eq!((inverted.style.color, inverted.style.background_color), (Some(selected_text), Some(fill)));
+
+        // Without the keyboard, no inversion.
+        doc.update_in(cx, |d, window, cx| d.focus_handle.focus(window, cx));
+        cx.run_until_parked();
+        let inverted = doc.update_in(cx, |d, window, cx| d.editor.read(cx).inverted_selection(window));
+        assert!(inverted.is_none(), "inverted without focus");
     }
 }

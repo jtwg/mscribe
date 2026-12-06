@@ -3346,6 +3346,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         visible_buffer_lines: &[usize],
         _visible_top: Pixels,
         visible_byte_range: Range<usize>,
+        selection: &[crate::input::TextDecoration],
         cx: &mut App,
     ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
         let state = self.state.read(cx);
@@ -3372,6 +3373,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         compose_decoration_collections(
                             Vec::new(),
                             (state.extras.decoration_layers().into_iter())
+                                .chain(std::iter::once(selection))
                                 .chain(std::iter::once(&misspelled[..])),
                             visible_byte_range,
                         )
@@ -3384,7 +3386,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .then(|| {
                     compose_decoration_collections(
                         Vec::new(),
-                        state.extras.decoration_layers().into_iter(),
+                        (state.extras.decoration_layers().into_iter()).chain(std::iter::once(selection)),
                         visible_byte_range,
                     )
                 })
@@ -3484,7 +3486,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         if !state.masked {
             styles = compose_decoration_collections(
                 styles,
-                state.extras.decoration_layers().into_iter(),
+                (state.extras.decoration_layers().into_iter()).chain(std::iter::once(selection)),
                 visible_byte_range,
             )
             .unwrap_or_default();
@@ -3910,10 +3912,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             .text
             .line_end_offset(visible_range.end.saturating_sub(1));
 
+        // mscribe patch: the selection, inverted, under the app's decorations
+        // (Find's matches are stronger marks) and over the syntax styles.
+        let selection = self.state.read(cx).inverted_selection(window);
         let highlight_styles = self.highlight_lines(
             &visible_buffer_lines,
             visible_top,
             visible_start_offset..visible_end_offset,
+            selection.as_slice(),
             cx,
         );
 
@@ -4515,7 +4521,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, editor_style, editor_paddings) = {
+        let (focus_handle, show_cursor, disabled, editor_style, editor_paddings, masked) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
@@ -4523,6 +4529,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 state.disabled,
                 state.editor_style.clone(),
                 state.editor_paddings,
+                state.masked,
             )
         };
         let focused = focus_handle.is_focused(window);
@@ -4646,6 +4653,19 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             //
             // Every row is painted where it is laid out: past the ghost lines
             // and the spacers above it.
+            // mscribe patch: the selection's fill is opaque, so it's painted
+            // first, under the text backgrounds: decorations (Find's matches)
+            // stay visible on it, and the glyphs are drawn over both.
+            if window.is_window_active() && !masked {
+                let selection_fill = crate::input::selection_fill(
+                    editor_style.background,
+                    editor_style.foreground,
+                    crate::input::SELECTION_STRENGTH,
+                );
+                for path in prepaint.selection_paths.drain(..) {
+                    window.paint_path(path, selection_fill);
+                }
+            }
             for (line, (top, _)) in prepaint
                 .last_layout
                 .lines
@@ -4693,6 +4713,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     }
                 }
 
+                // A masked input's selection is painted here, in its selection
+                // colour, as its dots aren't recoloured (mscribe patch: the
+                // others were painted under the text backgrounds above).
                 for path in prepaint.selection_paths.drain(..) {
                     window.paint_path(path, editor_style.selection);
                 }

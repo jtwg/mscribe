@@ -66,7 +66,7 @@ b6ff906451844df14e6a2fa58320fdd9d3ac7d056a8614f966f295a7dbd0c70c  ./src/input/ba
 c42fe540ba6e1c3fb60a24f9dfd471c3efaec844a7af08405234d8f6603800a0  ./src/input/base/blink_cursor.rs
 7555a8bd9067a7f19248c2140c9836ea0f68ad80640210b95e886b01b91b9599  ./src/input/base/change.rs
 05cca82894ddef125cfaaa24d92d72af62529a2255da26aaffc9b134bbc79413  ./src/input/base/cursor.rs
-92e34340d6789926c66b03261ff8085a83165a2b8fbc0dd32fc2c191d3400284  ./src/input/base/element.rs
+5fb44ceda428504bc3d3f275b55c49807aa3f55acab633d30e9c6ac17f1a5b36  ./src/input/base/element.rs
 0f9c17c92368b3190b91cead6fcc060c19937de3e72a6717df041dbbd036571e  ./src/input/base/inline_tokens.rs
 57afd2de5bcc4d128b5000bca6ac069be8b785e1952caa798b8f33351b5f3680  ./src/input/base/kind.rs
 0c039dbd5f87f940c54f4d330a209055be3444d496fa9bd52c80a352647d9c78  ./src/input/base/layout.rs
@@ -78,7 +78,7 @@ dd37a083d98fa3dc7e9a12fcb77c5c5e8ee613dce8be6e60a1750e6551a6159e  ./src/input/ba
 d3640ef9eb579b2cfa9ec99f64aa3ef6660909041097ca4e06fb8f0c98e24bdf  ./src/input/base/rope_ext.rs
 e27dcde643ed47e68e150f531ee37523f3b396a2056f94c7da60077f9fef40b1  ./src/input/base/selection.rs
 c3dc2bc163bca7bf4ff211efa2638113349839ec14fbbd16776874dc03028417  ./src/input/base/spelling.rs
-79394e08bfe80f417aef178eece4041a92756272ce395ec43875d04dc2af6f37  ./src/input/base/state.rs
+8e9d4eeddda51b4c6866a89e5fb3797974a32952986c4b28db1b828ce0c7f947  ./src/input/base/state.rs
 f3ce6360d1824e735a0297bd70dab129dfe1f8a9830be9fdd79d40020471ec90  ./src/input/base/tab_stops.rs
 38258e52bad19102873d932768ba4b00abff93feeae5d3566b04093756fd577d  ./src/input/base/token_presentation.rs
 f1aef256360c9e6a9c63091ead1e09d5ea0ba9d375a2fd8e633295d95eadc1c1  ./src/input/base/touch.rs
@@ -119,7 +119,7 @@ c81764d47de5cda2dc1b8de670f0e0fbe78f2f984f2a67d436286b6da13b0ee0  ./src/input/ed
 4e793f8ac73c2531eb0cb067d6d56cd8cc6c1c8b7f17a68ce4f4f2970bfaa92c  ./src/input/editor/search.rs
 c97ee39b6adaadca473ced9d583b828ec0eb5c590588351cfaba922bb72bbafb  ./src/input/editor/spacers.rs
 6795120ffbd098bcfe1bfad635615eb0133551af31ae22d429fe6a2945e4680b  ./src/input/input/mod.rs
-6a1acb6e79f2f473ab4cd811d24cc760f3f5d6e6b0eae942569bb3c1c0d58f67  ./src/input/mod.rs
+e7eb75fa851563bf9620be7d006fd6b4a255e832a8160869ea975f1d5d148afb  ./src/input/mod.rs
 fe27084f5c3af370cfa9bbec1b128e97b228d370727e28e752b331db0f113303  ./src/input/scrollbar_presentation.rs
 55e95879a0bd3a6d4f717e35b5cc93151ee03757f007d5fd7e28638acb2f69d1  ./src/input/textarea/mod.rs
 807171cb09a532ea3e36e0d4f337a3ad39cc3190594c82b7770675133c961306  ./src/layout_direction.rs
@@ -193,7 +193,7 @@ f7e1f85c0215e3cd84df4b6fbce34938a33d275c9db392bdc9025670454760b1  ./src/state_st
 2fc2b3d6739547e6ee187ebf25a6b0cf7469c6ac4630118acc5432630facce88  ./src/switch.rs
 b9101b8ff59b1514955e20ddb111fce7d8cb81cd27c170eb1fd77bcdb9512ad6  ./src/table.rs
 99e17eb4167306bc46af8f0571b480559e68a67f8e93f260ee498480d4625f74  ./src/tabs.rs
-abfb27a2f9743e336723f23d678fe75090c4c3010045b18042d24bc6fee5465a  ./src/test_support.rs
+2918bb3188393af15346f5783c3b62c6ba6c9a1ed678b6b2cd2a8d6f3193a90a  ./src/test_support.rs
 6889d0c9f80ae81d54d4fe4d8b3bb0e488b910a5517baeed9cfc4bd0cba16057  ./src/text/block_surface_tests.rs
 004f0be54276b2700b997775aa31f3e23a8334022f3c05e4b75a4905eda64739  ./src/text/document.rs
 d229ec8a7f1595475be44c3decb91722c82e9c5307b5f296b43c7db446688b57  ./src/text/editor_host.rs
@@ -202,14 +202,14 @@ d10d86c056d6792f5d1fe904efc410c97830d77d3dfb555867a371182fa1e101  ./src/text/edi
 139ae3bdc3c5a1d35f2c7439183b1f2aafc5514ced0e1a2f89917098cdc2d714  ./src/text/format/html5minify/mod.rs
 c9a0b67eefbda371c296d9e6e3e66f0c26c37cb3bddf76463872e06fbad0de65  ./src/text/format/markdown.rs
 a9c352dd0d58f53f6dffe14568378bc481c8352985b2653b0ad7dcea67f72ba8  ./src/text/format/mod.rs
-518850163598892da143ef3ceb471441f3069386b14a245437b45875c8161128  ./src/text/inline.rs
+170b332cf551eb703f7dcb465533484f6ebe642200eec99bb4e1eef73ab02b4e  ./src/text/inline.rs
 84322d1a9ee1f28055745c0d32e4a4b0dad12ba3a282248f9da50b2bf7f9de30  ./src/text/inline/selection_paint.rs
 ee002a6860ae76829568f994ea7ac92caba9ced2129c513a43da51c45ce96e37  ./src/text/inline_element.rs
 791ea0d9aca528fffb0cb14da0eaac4595218fda748ecc0dfcf0b295047b499e  ./src/text/inline_flow.rs
 543659ee7af2d4a3cc88354e24434a76be2f9e8e08dd6f7e42d152d1915a7d1e  ./src/text/inline_object.rs
 e86c28cc7c0d918e10669c241129756cece9ea52ffd8f73b8e06125a259c4356  ./src/text/inline_virtual_tests.rs
 66aa63250e0fcf0daa2c9dba3ca8b2f579ff9ba882295c31a8dda2e72fceca86  ./src/text/markdown_ext.rs
-fb5bfdff831f1763bf3aa40a8b0e720f6f290f47ad0cc41bc7dc86467b7bc84f  ./src/text/mod.rs
+c84102423c8518fbc39188e76c518da74ed19fd47362cc1fc6b4346231aa4797  ./src/text/mod.rs
 80330763d6c6ee1dfb15aeb77e716b42d6870bf0993d3537900f98d9f71f9113  ./src/text/node.rs
 ba9b8edcbcfa8ceade262161800497c4a54f06bab97af81172145de6b92aac27  ./src/text/range_highlight.rs
 5a4923a2128cd6a3eea9f91b70dd9e7bd4369b020d1da4b209292c29e6ea870f  ./src/text/selection.rs

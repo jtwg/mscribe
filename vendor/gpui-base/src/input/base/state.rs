@@ -3845,6 +3845,33 @@ impl<M: InputModeKind> InputBaseState<M> {
         (*self.selections.active()).into()
     }
 
+    /// mscribe patch: the selection drawn from the input's own two colours,
+    /// so it's visible in any theme (a theme's own selection colour can be
+    /// too faint to see): a fill `SELECTION_STRENGTH` of the way from the
+    /// background toward the text colour, with the text in whichever of the
+    /// two stands out more on it (`mark_text`). Only while
+    /// the input has the keyboard in the active window, as the selection is
+    /// painted only then; never for a masked (password) input.
+    pub fn inverted_selection(&self, window: &Window) -> Option<crate::input::TextDecoration> {
+        let range = self.selected_range();
+        if range.is_empty() || self.masked || !window.is_window_active() || !self.focus_handle.is_focused(window) {
+            return None;
+        }
+        // Before the first layout projects the input's colours they're unset
+        // (transparent); nothing is painted then anyway.
+        if self.editor_style.foreground.a == 0. || self.editor_style.background.a == 0. {
+            return None;
+        }
+        let (background, text) = (self.editor_style.background, self.editor_style.foreground);
+        let fill = crate::input::selection_fill(background, text, crate::input::SELECTION_STRENGTH);
+        let style = gpui::HighlightStyle {
+            color: Some(crate::input::mark_text(background, text, fill)),
+            background_color: Some(fill),
+            ..Default::default()
+        };
+        Some(crate::input::TextDecoration::new(range, style))
+    }
+
     /// Whether the active selection's caret is at the start of its range.
     ///
     /// Collapsed selections are not reversed. Use this with [`Self::selected_range`]

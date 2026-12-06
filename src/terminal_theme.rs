@@ -133,6 +133,14 @@ fn decode_archived_color(bytes: &[u8]) -> Option<Rgb> {
     Some(Rgb(w, w, w))
 }
 
+/// The theme's selection colour: its text colour at 30% over its page.
+/// Selections in mscribe are drawn inverted (see `selection_fill` in the
+/// patched gpui-base), so this shows only where a selection isn't, such as
+/// a password field.
+pub fn selection_tint(page: Rgb, text: Rgb) -> Rgb {
+    page.mix(text, 0.30)
+}
+
 /// Colors for each Markdown role, derived from a Terminal theme.
 #[derive(Clone, Debug)]
 pub struct MarkdownPalette {
@@ -196,7 +204,10 @@ impl MarkdownPalette {
             list_marker: pick(&["ANSIRed", "ANSIBrightRed", "ANSIMagenta"]),
             code_type: pick(&["ANSICyan", "ANSIBrightCyan", "ANSIBlue"]),
             muted,
-            selection: t.get("Selection").unwrap_or_else(|| bg.mix(text, 0.25)),
+            // Not the theme's own selection colour, which can be too faint to
+            // see (SynthWave's is): every theme's is its text colour at 30%
+            // over its page, always visible, with its text readable on it.
+            selection: selection_tint(bg, text),
             cursor: t.get("Cursor").unwrap_or(text),
         }
     }
@@ -251,9 +262,7 @@ impl MarkdownPalette {
             list_marker: rgb(list_marker),
             code_type: rgb(code_type),
             muted: rgb(muted),
-            // The text colour at a quarter strength over the page: clearly
-            // visible, with the text on it readable (see Find's matches).
-            selection: background.mix(text, 0.25),
+            selection: selection_tint(background, text),
             cursor: text,
         }
     }
