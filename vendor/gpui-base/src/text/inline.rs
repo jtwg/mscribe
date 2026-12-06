@@ -1270,9 +1270,9 @@ impl Element for Inline {
             .ok()
             .and_then(|state| state.hovered_link.clone());
         // mscribe patch: range highlights that set a text colour recolour
-        // their text, and so does the selection, which is drawn inverted
-        // (the page's colour on the text's; see `paint`). The selection
-        // comes last, so it wins over a highlight.
+        // their text, and so does the selection (its text in `mark_text`'s
+        // colour; its fill is painted in `paint`). Highlights come after the
+        // selection in `layout_paints`, so Find's matches win over it.
         let selection = self
             .state
             .lock()

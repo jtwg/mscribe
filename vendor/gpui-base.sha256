@@ -202,7 +202,7 @@ d10d86c056d6792f5d1fe904efc410c97830d77d3dfb555867a371182fa1e101  ./src/text/edi
 139ae3bdc3c5a1d35f2c7439183b1f2aafc5514ced0e1a2f89917098cdc2d714  ./src/text/format/html5minify/mod.rs
 c9a0b67eefbda371c296d9e6e3e66f0c26c37cb3bddf76463872e06fbad0de65  ./src/text/format/markdown.rs
 a9c352dd0d58f53f6dffe14568378bc481c8352985b2653b0ad7dcea67f72ba8  ./src/text/format/mod.rs
-170b332cf551eb703f7dcb465533484f6ebe642200eec99bb4e1eef73ab02b4e  ./src/text/inline.rs
+fbb5e86d639d0895e8895d7655a62a09ce72cee574fbf5d80b473dee1de81943  ./src/text/inline.rs
 84322d1a9ee1f28055745c0d32e4a4b0dad12ba3a282248f9da50b2bf7f9de30  ./src/text/inline/selection_paint.rs
 ee002a6860ae76829568f994ea7ac92caba9ced2129c513a43da51c45ce96e37  ./src/text/inline_element.rs
 791ea0d9aca528fffb0cb14da0eaac4595218fda748ecc0dfcf0b295047b499e  ./src/text/inline_flow.rs
