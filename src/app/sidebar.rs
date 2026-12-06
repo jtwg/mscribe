@@ -596,8 +596,10 @@ impl MainWindow {
                         .child(label)
                         .children(subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(s))),
                 )
+                // No number for 0: it read as "this folder is empty" for a folder
+                // that holds only folders.
                 .when_some(
-                    row.count.filter(|_| row.kind == NodeKind::Folder && (!row.expanded || row.is_root)),
+                    row.count.filter(|&n| n > 0 && row.kind == NodeKind::Folder && (!row.expanded || row.is_root)),
                     |d, n| d.child(div().text_xs().text_color(muted).child(n.to_string())),
                 )
                 .when(row.is_root, |d| {
