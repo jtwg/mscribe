@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::radio::Radio;
+use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -51,6 +51,43 @@ impl SearchableListItem for FontItem {
 
 type FontSelect = SelectState<Vec<FontItem>>;
 
+/// A theme in the Theme pop-up: built in, or imported.
+#[derive(Clone)]
+struct ThemeItem {
+    label: SharedString,
+    value: ThemeChoice,
+}
+
+impl SearchableListItem for ThemeItem {
+    type Value = ThemeChoice;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+type ThemeSelect = SelectState<Vec<ThemeItem>>;
+
+/// The Theme pop-up's items: the built-in choices, then the imported themes
+/// (id, name) by name. A pop-up holds any number of them, where a list of
+/// radio buttons ran off the bottom of the window.
+fn theme_items(imported: &[(String, String)]) -> Vec<ThemeItem> {
+    let builtin = [("Match System", ThemeChoice::System), ("Light", ThemeChoice::Light), ("Dark", ThemeChoice::Dark)];
+    builtin
+        .into_iter()
+        .map(|(label, value)| ThemeItem { label: label.into(), value })
+        .chain(
+            imported
+                .iter()
+                .map(|(id, name)| ThemeItem { label: name.clone().into(), value: ThemeChoice::Imported(id.clone()) }),
+        )
+        .collect()
+}
+
 /// The open Settings window, so ⌘, brings it forward instead of opening another.
 #[derive(Default)]
 struct SettingsWindowHandle(Option<AnyWindowHandle>);
@@ -59,6 +96,11 @@ impl Global for SettingsWindowHandle {}
 pub struct SettingsWindow {
     reading: Entity<FontSelect>,
     mono: Entity<FontSelect>,
+    theme: Entity<ThemeSelect>,
+    /// The Appearance pane's sample source, read-only.
+    theme_source: Entity<EditorState>,
+    /// The imported themes (id, name) the Theme pop-up was last filled with.
+    imported: Vec<(String, String)>,
     show_all_mono: bool,
     installed: Vec<String>,
     fixed_width: Vec<String>,
@@ -66,6 +108,10 @@ pub struct SettingsWindow {
 }
 
 const SAMPLE: &str = "# Release notes\n\nmscribe opens any folder on your Mac and shows the Markdown inside it.\n\n## What's new\n\n- Bigger and Smaller in the Format menu\n- Inline `code` uses the fixed-width font\n";
+/// The Appearance pane's sample, rendered and as source: the parts of a
+/// document a theme colors (headings, emphasis, links, code, quotes).
+const THEME_SAMPLE: &str = "## Field notes\n\nRead **slowly**, keep *notes*, follow [links](https://example.com), and quote `code`.\n\n- [x] Lists and tasks\n\n> A quote, set apart.\n\n```rust\nfn main() {\n    let tide = 0.3; // metres\n    println!(\"Low tide: {tide} m\");\n}\n```\n";
+
 const EDITOR_SAMPLE: &[&str] = &[
     "# Release notes",
     "",
@@ -90,6 +136,7 @@ impl SettingsWindow {
         let settings = view.read(cx).settings().clone();
         let installed: Vec<String> = view.read(cx).installed_fonts().iter().cloned().collect();
         let fixed_width: Vec<String> = fonts::fixed_width_families(cx).into_iter().collect();
+        let imported = view.read(cx).imported_themes();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(720.), px(620.)), cx))),
             titlebar: Some(TitlebarOptions {
@@ -101,7 +148,7 @@ impl SettingsWindow {
             ..Default::default()
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Self::new(settings, installed, fixed_width, window, cx))
+            cx.new(|cx| Self::new(settings, installed, fixed_width, imported, window, cx))
         });
         match opened {
             Ok((handle, _)) => cx.set_global(SettingsWindowHandle(Some(handle))),
@@ -113,6 +160,7 @@ impl SettingsWindow {
         settings: Settings,
         installed: Vec<String>,
         fixed_width: Vec<String>,
+        imported: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -128,6 +176,21 @@ impl SettingsWindow {
         let mono_ix = selected_index(&mono_items, settings.mono_font.as_deref());
         let mono = cx.new(|cx| SelectState::new(mono_items, Some(mono_ix), window, cx).searchable(true));
 
+        let items = theme_items(&imported);
+        let theme_ix = items.iter().position(|i| i.value == settings.theme).unwrap_or(0);
+        let theme =
+            cx.new(|cx| SelectState::new(items, Some(IndexPath::default().row(theme_ix)), window, cx).searchable(true));
+
+        let theme_source = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .language("markdown")
+                .soft_wrap(true)
+                .line_number(false)
+                .default_value(THEME_SAMPLE);
+            editor.set_readonly(true, cx);
+            editor
+        });
+
         let subs = vec![
             cx.subscribe_in(&reading, window, |this, _, event: &SelectEvent<Vec<FontItem>>, _, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
@@ -141,8 +204,24 @@ impl SettingsWindow {
                     this.change(cx, move |s| s.mono_font = font);
                 }
             }),
+            cx.subscribe_in(&theme, window, |this, _, event: &SelectEvent<Vec<ThemeItem>>, _, cx| {
+                if let SelectEvent::Confirm(Some(pick)) = event {
+                    let pick = pick.clone();
+                    this.with_main(cx, move |main, window, cx| main.set_theme(pick, window, cx));
+                }
+            }),
         ];
-        Self { reading, mono, show_all_mono, installed, fixed_width, _subscriptions: subs }
+        Self {
+            reading,
+            mono,
+            theme,
+            theme_source,
+            imported,
+            show_all_mono,
+            installed,
+            fixed_width,
+            _subscriptions: subs,
+        }
     }
 
     /// The front document window, which applies changes and passes them to
@@ -194,6 +273,22 @@ impl SettingsWindow {
             state.set_selected_index(Some(ix), window, cx);
         });
         cx.notify();
+    }
+
+    /// Refill the Theme pop-up when themes were imported or removed, and
+    /// select the theme in use (an import selects the new theme).
+    fn sync_themes(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let imported =
+            self.main(cx).and_then(|(_, v)| v.upgrade()).map(|m| m.read(cx).imported_themes()).unwrap_or_default();
+        if imported != self.imported {
+            let items = theme_items(&imported);
+            self.theme.update(cx, |state, cx| state.set_items(items, window, cx));
+            self.imported = imported;
+        }
+        if self.theme.read(cx).selected_value() != Some(&s.theme) {
+            let choice = s.theme.clone();
+            self.theme.update(cx, |state, cx| state.set_selected_value(&choice, window, cx));
+        }
     }
 
     // ---- Panes -------------------------------------------------------------
@@ -358,40 +453,26 @@ impl SettingsWindow {
     }
 
     fn render_appearance(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
-        let themes =
-            self.main(cx).and_then(|(_, v)| v.upgrade()).map(|m| m.read(cx).imported_themes()).unwrap_or_default();
-        let choice = s.theme.clone();
-        let radio = |id: String, label: String, pick: ThemeChoice, cx: &mut Context<Self>| {
-            let checked = choice == pick;
-            Radio::new(SharedString::from(id)).label(label).checked(checked).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let pick = pick.clone();
-                    this.with_main(cx, move |main, window, cx| main.set_theme(pick, window, cx));
-                },
-            ))
+        let installed = self.installed.iter().cloned().collect();
+        let reading_family = fonts::resolve(s.reading_font.as_deref(), fonts::SYSTEM_FONT, &installed);
+        let mono_family = fonts::resolve(s.mono_font.as_deref(), fonts::DEFAULT_MONO, &installed);
+        let removable = match &s.theme {
+            ThemeChoice::Imported(id) => Some(id.clone()),
+            _ => None,
         };
-        let mut list = v_flex()
-            .gap_2()
-            .child(radio("t-system".into(), "Match System".into(), ThemeChoice::System, cx))
-            .child(radio("t-light".into(), "Light".into(), ThemeChoice::Light, cx))
-            .child(radio("t-dark".into(), "Dark".into(), ThemeChoice::Dark, cx));
-        for (id, name) in themes {
-            let remove_id = id.clone();
-            list = list.child(
-                h_flex().gap_2().child(radio(format!("t-{id}"), name, ThemeChoice::Imported(id.clone()), cx)).child(
-                    Button::new(SharedString::from(format!("rm-{id}"))).label("Remove").xsmall().ghost().on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let id = remove_id.clone();
-                            this.with_main(cx, move |main, window, cx| main.remove_theme(&id, window, cx));
-                        }),
-                    ),
-                ),
-            );
-        }
+        let theme =
+            h_flex().gap_2().child(Select::new(&self.theme).w(px(260.)).small()).when_some(removable, |row, id| {
+                row.child(Button::new("remove-theme").label("Remove").small().ghost().on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let id = id.clone();
+                        this.with_main(cx, move |main, window, cx| main.remove_theme(&id, window, cx));
+                    },
+                )))
+            });
         let raise = s.raise_contrast;
         v_flex()
             .gap_4()
-            .child(row("Theme:", list))
+            .child(row("Theme:", theme))
             .child(row(
                 "",
                 h_flex()
@@ -417,6 +498,33 @@ impl SettingsWindow {
                     },
                 )),
             ))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .mt_2()
+                    .h(px(270.))
+                    .child(sample_box(
+                        "Reading",
+                        div().font_family(reading_family).text_size(px(14.)).line_height(relative(1.45)).child(
+                            TextView::markdown("theme-sample", THEME_SAMPLE).style(
+                                TextViewStyle::default()
+                                    .heading_font_size(|level, _| px(14. * fonts::heading_scale(level))),
+                            ),
+                        ),
+                        cx,
+                    ))
+                    .child(sample_box(
+                        "Editor",
+                        div().size_full().font_family(mono_family).child(
+                            Editor::new(&self.theme_source)
+                                .h_full()
+                                .bordered(false)
+                                .text_size(px(12.5))
+                                .line_height(relative(1.4)),
+                        ),
+                        cx,
+                    )),
+            )
     }
 
     fn render_editor(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
@@ -470,19 +578,22 @@ impl SettingsWindow {
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(s) = self.settings(cx) else {
             return div().p_6().child("The main mscribe window is closed.").into_any_element();
         };
+        self.sync_themes(&s, window, cx);
         let pane = s.settings_pane;
         let body: AnyElement = match pane {
             SettingsPane::Text => self.render_text(&s, cx).into_any_element(),
             SettingsPane::Appearance => self.render_appearance(&s, cx).into_any_element(),
             SettingsPane::Editor => self.render_editor(&s, cx).into_any_element(),
         };
+        // The window in the chrome color, as the sidebar and toolbars, so it
+        // stands apart from the documents behind it; samples show documents.
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
             .text_sm()
             .child(self.render_toolbar(pane, cx))
@@ -517,6 +628,7 @@ fn sample_box(title: &'static str, content: impl IntoElement, cx: &App) -> impl 
         .border_color(cx.theme().border)
         .rounded_lg()
         .overflow_hidden()
+        .bg(cx.theme().background)
         .child(
             div()
                 .px_3()
@@ -546,4 +658,20 @@ fn font_items(default_label: &str, default_family: &str, families: &[String]) ->
 fn selected_index(items: &[FontItem], saved: Option<&str>) -> IndexPath {
     let ix = saved.and_then(|s| items.iter().position(|i| i.value == s)).unwrap_or(0);
     IndexPath::default().row(ix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ThemeChoice, theme_items};
+
+    #[test]
+    fn the_theme_pop_up_lists_built_in_themes_then_imported_ones() {
+        let imported: Vec<(String, String)> = (0..40).map(|i| (format!("id-{i}"), format!("Theme {i:02}"))).collect();
+        let items = theme_items(&imported);
+        assert_eq!(items.len(), 43);
+        let labels: Vec<&str> = items.iter().take(4).map(|i| i.label.as_ref()).collect();
+        assert_eq!(labels, ["Match System", "Light", "Dark", "Theme 00"]);
+        assert_eq!(items[0].value, ThemeChoice::System);
+        assert_eq!(items[42].value, ThemeChoice::Imported("id-39".into()));
+    }
 }
