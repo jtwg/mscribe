@@ -335,9 +335,6 @@ impl DocView {
         self.open_find_bar(Some(query), window, cx);
     }
 
-    /// Highlight the matches in both panes, the current one more strongly.
-    /// Only while the bar is shown; Find Next with the bar closed just
-    /// selects the match.
     /// Repaint the match highlights if the theme changed since they were
     /// painted (switching theme, or macOS changing appearance).
     pub(super) fn repaint_matches_if_theme_changed(&mut self, cx: &mut Context<Self>) {
@@ -347,6 +344,9 @@ impl DocView {
         }
     }
 
+    /// Highlight the matches in both panes, the current one inverted.
+    /// Only while the bar is shown; Find Next with the bar closed just
+    /// selects the match.
     fn paint_matches(&mut self, cx: &mut Context<Self>) {
         let showing = self.find.bar.is_some();
         let colors = match_colors(cx.theme().background, cx.theme().foreground);
@@ -656,5 +656,38 @@ mod match_color_tests {
             let d = ((other.r - bg.r).powi(2) + (other.g - bg.g).powi(2) + (other.b - bg.b).powi(2)).sqrt();
             assert!(d >= 0.2, "{name}: other matches only {d:.2} from the page");
         }
+    }
+}
+
+/// The patched gpui-base: a preview highlight with a text colour recolours
+/// its range's text, and only that (vendor/README.md).
+#[cfg(test)]
+mod preview_recolour_tests {
+    use gpui_kit::base::test_support::range_highlight_text_runs;
+    use gpui_kit::component::text::RangeHighlight;
+    use gpui_kit::{Hsla, TextStyle, black, red, white};
+
+    /// Each byte's colour, from the runs.
+    fn colours(text: &str, highlights: &[RangeHighlight]) -> Vec<Hsla> {
+        let style = TextStyle { color: black(), ..Default::default() };
+        let runs = range_highlight_text_runs(text, &style, highlights);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len(), "runs cover the text");
+        runs.iter().flat_map(|r| std::iter::repeat_n(r.color, r.len)).collect()
+    }
+
+    #[test]
+    fn a_highlight_with_a_text_colour_recolours_only_its_range() {
+        let text = "Find the build here";
+        let colours = colours(text, &[RangeHighlight::new(9..14, white()).with_foreground(red())]);
+        for (i, colour) in colours.iter().enumerate() {
+            let expected = if (9..14).contains(&i) { red() } else { black() };
+            assert_eq!(*colour, expected, "byte {i} ({:?})", &text[i..i + 1]);
+        }
+    }
+
+    #[test]
+    fn a_background_only_highlight_leaves_the_text_alone() {
+        let colours = colours("Find the build here", &[RangeHighlight::new(9..14, white())]);
+        assert!(colours.iter().all(|c| *c == black()));
     }
 }

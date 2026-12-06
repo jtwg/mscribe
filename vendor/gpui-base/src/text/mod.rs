@@ -115,3 +115,23 @@ impl RenderOnce for Text {
         }
     }
 }
+
+/// mscribe patch: the text runs a piece of plain `text` is laid out with
+/// under `highlights`, through the same steps as the preview's layout, for
+/// testing that a highlight's text colour reaches the runs.
+#[cfg(feature = "test-support")]
+pub(crate) fn range_highlight_text_runs(
+    text: &str,
+    style: &gpui::TextStyle,
+    highlights: &[RangeHighlight],
+) -> Vec<gpui::TextRun> {
+    let paints: Vec<_> = highlights
+        .iter()
+        .map(|h| {
+            let paint = range_highlight::RangePaint { background: h.background(), foreground: h.foreground() };
+            (h.range(), paint)
+        })
+        .collect();
+    let recolored = inline::range_foreground_highlights(&[], text, &paints).unwrap_or_default();
+    inline::text_runs(text.len(), style, &recolored)
+}

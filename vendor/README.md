@@ -42,7 +42,11 @@ editor's line wrapping, and lets preview highlights recolour their text.
   optional text colour) on the paths that already carry the backgrounds;
   before layout, `Inline` layers the text colours over its marks with the
   crate's own `foreground_highlights`, as an editor host's are, the way
-  link hover recolours a link. Backgrounds paint as before.
+  link hover recolours a link. Backgrounds paint as before. Tested by
+  `preview_recolour_tests` (in `src/app/find.rs`) through
+  `test_support::range_highlight_text_runs`, which runs the same recolour
+  step as layout (`range_foreground_highlights`) and exists only with the
+  `test-support` feature.
 
 Nothing else differs from the published crate. To see the exact changes:
 

@@ -193,7 +193,7 @@ f7e1f85c0215e3cd84df4b6fbce34938a33d275c9db392bdc9025670454760b1  ./src/state_st
 2fc2b3d6739547e6ee187ebf25a6b0cf7469c6ac4630118acc5432630facce88  ./src/switch.rs
 b9101b8ff59b1514955e20ddb111fce7d8cb81cd27c170eb1fd77bcdb9512ad6  ./src/table.rs
 99e17eb4167306bc46af8f0571b480559e68a67f8e93f260ee498480d4625f74  ./src/tabs.rs
-481364a571b5e08919e06dcb568e218236776a9e7c7af56c270e01c8efb2961f  ./src/test_support.rs
+abfb27a2f9743e336723f23d678fe75090c4c3010045b18042d24bc6fee5465a  ./src/test_support.rs
 6889d0c9f80ae81d54d4fe4d8b3bb0e488b910a5517baeed9cfc4bd0cba16057  ./src/text/block_surface_tests.rs
 004f0be54276b2700b997775aa31f3e23a8334022f3c05e4b75a4905eda64739  ./src/text/document.rs
 d229ec8a7f1595475be44c3decb91722c82e9c5307b5f296b43c7db446688b57  ./src/text/editor_host.rs
@@ -202,14 +202,14 @@ d10d86c056d6792f5d1fe904efc410c97830d77d3dfb555867a371182fa1e101  ./src/text/edi
 139ae3bdc3c5a1d35f2c7439183b1f2aafc5514ced0e1a2f89917098cdc2d714  ./src/text/format/html5minify/mod.rs
 c9a0b67eefbda371c296d9e6e3e66f0c26c37cb3bddf76463872e06fbad0de65  ./src/text/format/markdown.rs
 a9c352dd0d58f53f6dffe14568378bc481c8352985b2653b0ad7dcea67f72ba8  ./src/text/format/mod.rs
-0c7290c6ea10cd42b139b39b03f3dc5461988e6fcef5ff93ac28656dfa0694de  ./src/text/inline.rs
+518850163598892da143ef3ceb471441f3069386b14a245437b45875c8161128  ./src/text/inline.rs
 84322d1a9ee1f28055745c0d32e4a4b0dad12ba3a282248f9da50b2bf7f9de30  ./src/text/inline/selection_paint.rs
 ee002a6860ae76829568f994ea7ac92caba9ced2129c513a43da51c45ce96e37  ./src/text/inline_element.rs
 791ea0d9aca528fffb0cb14da0eaac4595218fda748ecc0dfcf0b295047b499e  ./src/text/inline_flow.rs
 543659ee7af2d4a3cc88354e24434a76be2f9e8e08dd6f7e42d152d1915a7d1e  ./src/text/inline_object.rs
 e86c28cc7c0d918e10669c241129756cece9ea52ffd8f73b8e06125a259c4356  ./src/text/inline_virtual_tests.rs
 66aa63250e0fcf0daa2c9dba3ca8b2f579ff9ba882295c31a8dda2e72fceca86  ./src/text/markdown_ext.rs
-d945ddaf8663138092f2199ad5b57a52df11431aaa7b6fd5afa67f239f777009  ./src/text/mod.rs
+fb5bfdff831f1763bf3aa40a8b0e720f6f290f47ad0cc41bc7dc86467b7bc84f  ./src/text/mod.rs
 80330763d6c6ee1dfb15aeb77e716b42d6870bf0993d3537900f98d9f71f9113  ./src/text/node.rs
 ba9b8edcbcfa8ceade262161800497c4a54f06bab97af81172145de6b92aac27  ./src/text/range_highlight.rs
 5a4923a2128cd6a3eea9f91b70dd9e7bd4369b020d1da4b209292c29e6ea870f  ./src/text/selection.rs

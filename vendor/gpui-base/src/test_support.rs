@@ -766,3 +766,12 @@ pub fn sized_image_source(
 /// The color [`sized_image_source`] fills its frames with. The layout tests
 /// never assert on it; the value only has to stay opaque.
 const TEST_IMAGE_RGBA: [u8; 4] = [190, 40, 40, 255];
+
+/// mscribe patch: see `text::range_highlight_text_runs`.
+pub fn range_highlight_text_runs(
+    text: &str,
+    style: &gpui::TextStyle,
+    highlights: &[crate::text::RangeHighlight],
+) -> Vec<gpui::TextRun> {
+    crate::text::range_highlight_text_runs(text, style, highlights)
+}

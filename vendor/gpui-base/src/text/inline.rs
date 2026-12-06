@@ -179,6 +179,21 @@ pub(super) fn combine_highlights(
     combined
 }
 
+/// mscribe patch: `highlights` with the text colours that `paints` (range
+/// highlights) set layered over them, as an editor host's foregrounds are;
+/// `None` when none sets one, so the highlights stay as they are.
+pub(super) fn range_foreground_highlights(
+    highlights: &[(Range<usize>, InlineHighlight)],
+    text: &str,
+    paints: &[(Range<usize>, RangePaint)],
+) -> Option<Vec<(Range<usize>, InlineHighlight)>> {
+    let foregrounds: Vec<(Range<usize>, Hsla)> = paints
+        .iter()
+        .filter_map(|(range, paint)| paint.foreground.map(|color| (range.clone(), color)))
+        .collect();
+    (!foregrounds.is_empty()).then(|| foreground_highlights(highlights.to_vec(), text, 0, &foregrounds))
+}
+
 /// Layers host foregrounds after mark/link styling, independent of where a
 /// mark starts. `combine_highlights` folds active spans in start order, so a
 /// mark beginning inside an already active foreground must not win its color.
@@ -1238,19 +1253,9 @@ impl Element for Inline {
             .ok()
             .and_then(|state| state.hovered_link.clone());
         // mscribe patch: range highlights that set a text colour recolour
-        // their text, layered over the marks as an editor host's are.
-        let foregrounds: Vec<(Range<usize>, Hsla)> = self
-            .range_backgrounds
-            .iter()
-            .filter_map(|(range, paint)| paint.foreground.map(|color| (range.clone(), color)))
-            .collect();
-        let recolored;
-        let highlights: &[(Range<usize>, InlineHighlight)] = if foregrounds.is_empty() {
-            &self.highlights
-        } else {
-            recolored = foreground_highlights(self.highlights.clone(), &self.text, 0, &foregrounds);
-            &recolored
-        };
+        // their text.
+        let recolored = range_foreground_highlights(&self.highlights, &self.text, &self.range_backgrounds);
+        let highlights: &[(Range<usize>, InlineHighlight)] = recolored.as_deref().unwrap_or(&self.highlights);
         let runs = match hovered_link {
             Some((range, color)) => text_runs(
                 self.text.len(),
