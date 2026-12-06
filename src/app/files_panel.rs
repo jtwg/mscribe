@@ -48,6 +48,8 @@ pub(super) struct FilesSearch {
     matches: usize,
     /// Bumped by every new search; a batch from an older one is dropped.
     generation: u64,
+    /// Set to stop the running search's walk through the folders.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The result last opened: (file, line index).
     selected: Option<(PathBuf, usize)>,
 }
@@ -138,8 +140,17 @@ impl MainWindow {
         .detach();
     }
 
+    /// Stop the running search's walk through the folders (a folder was
+    /// removed, say). Its results so far stay.
+    pub(super) fn stop_files_search(&mut self) {
+        self.files_search.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Start a new search, cancelling any running one.
     fn search_files(&mut self, cx: &mut Context<Self>) {
+        self.stop_files_search();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.files_search.cancel = cancel.clone();
         let s = &mut self.files_search;
         s.generation += 1;
         let generation = s.generation;
@@ -162,13 +173,25 @@ impl MainWindow {
             }
             Some(Ok(m)) => std::sync::Arc::new(m),
         };
-        let roots: Vec<&library::Node> = self.folders.iter().filter_map(|f| f.tree.as_ref()).collect();
-        let files = files_search::files_in(&roots);
+        // The folders are walked now, in the background (the sidebar reads
+        // only the levels it shows), and the walk stops with the search.
+        let roots: Vec<PathBuf> = self.folders.iter().filter(|f| !f.missing).map(|f| f.path.clone()).collect();
+        let show_hidden = self.settings.show_hidden_files;
         self.files_search.searching = true;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
+            let walk_cancel = cancel.clone();
+            let files: Vec<PathBuf> = cx
+                .background_executor()
+                .spawn(async move {
+                    roots.iter().flat_map(|r| library::text_files_below(r, show_hidden, &walk_cancel)).collect()
+                })
+                .await;
             for batch in files.chunks(BATCH) {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 // Stop early if a newer search started or the limit is hit.
                 let budget = match this.update(cx, |this, _| {
                     let s = &this.files_search;

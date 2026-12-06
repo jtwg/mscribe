@@ -79,6 +79,20 @@ struct Folder {
     tree: Option<Node>,
     /// The folder no longer exists (found by the background scan).
     missing: bool,
+    /// Set to stop the scan running for this folder: a newer one started, or
+    /// the folder was removed from the sidebar.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Folder {
+    fn new(path: PathBuf) -> Self {
+        Self { path, tree: None, missing: false, cancel: Default::default() }
+    }
+
+    /// Stop its scan, if one is running.
+    fn stop_scan(&self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Something another app did to the open file.
@@ -136,7 +150,7 @@ impl MainWindow {
         }));
 
         let expanded = settings.folders.iter().cloned().collect();
-        let folders = settings.folders.iter().map(|p| Folder { path: p.clone(), tree: None, missing: false }).collect();
+        let folders = settings.folders.iter().map(|p| Folder::new(p.clone())).collect();
         let mut this = Self {
             settings,
             folders,
@@ -230,7 +244,7 @@ impl MainWindow {
             // Keep access to it after relaunching (App Sandbox).
             crate::access::remember(&path, cx);
             self.settings.folders.push(path.clone());
-            self.folders.push(Folder { path, tree: None, missing: false });
+            self.folders.push(Folder::new(path));
             self.rescan(self.folders.len() - 1, cx);
         }
         self.save_settings(cx);
@@ -300,6 +314,11 @@ impl MainWindow {
             window,
             cx,
             Box::new(move |this, _, cx| {
+                // Its scan, and a Find in Files walk through it, stop.
+                for folder in this.folders.iter().filter(|f| f.path == keep) {
+                    folder.stop_scan();
+                }
+                this.stop_files_search();
                 this.folders.retain(|f| f.path != keep);
                 this.settings.folders.retain(|p| *p != keep);
                 // mscribe loses access to it too (security review #17).
@@ -312,16 +331,28 @@ impl MainWindow {
         );
     }
 
-    /// Scan a folder on a background thread.
+    /// Read a folder on a background thread: its top level and the
+    /// sub-folders open in the sidebar (see `library::scan`). A scan already
+    /// running for it stops.
     fn rescan(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.folders[ix].stop_scan();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.folders[ix].cancel = cancel.clone();
         let path = self.folders[ix].path.clone();
         let scan_path = path.clone();
         let show_hidden = self.settings.show_hidden_files;
-        let task = cx
-            .background_executor()
-            .spawn(async move { (library::scan(&scan_path, show_hidden), !scan_path.is_dir()) });
+        let open = self.expanded.clone();
+        let task = cx.background_executor().spawn(async move {
+            let tree = library::scan(&scan_path, show_hidden, &open, &cancel);
+            (tree, !scan_path.is_dir(), cancel)
+        });
         cx.spawn(async move |this, cx| {
-            let (tree, missing) = task.await;
+            let (tree, missing, cancel) = task.await;
+            // A stopped scan's result is incomplete: a newer one replaces it,
+            // or the folder is gone.
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             this.update(cx, |this, cx| {
                 if let Some(folder) = this.folders.iter_mut().find(|f| f.path == path) {
                     folder.tree = Some(tree);

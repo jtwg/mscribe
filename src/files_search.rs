@@ -9,7 +9,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::library::{self, Node, NodeKind};
+use crate::library;
 use crate::links;
 use crate::search::Matcher;
 
@@ -43,19 +43,6 @@ pub struct LineMatch {
     pub highlights: Vec<Range<usize>>,
     /// The first match on this line, in the file's text, to go to.
     pub source: Range<usize>,
-}
-
-/// Every listed file under the sidebar folders, in sidebar order.
-pub fn files_in(roots: &[&Node]) -> Vec<PathBuf> {
-    fn walk(node: &Node, out: &mut Vec<PathBuf>) {
-        match node.kind {
-            NodeKind::File => out.push(node.path.clone()),
-            NodeKind::Folder => node.children.iter().for_each(|c| walk(c, out)),
-        }
-    }
-    let mut out = Vec::new();
-    roots.iter().for_each(|r| walk(r, &mut out));
-    out
 }
 
 /// Search one file. `None` when it has no matches or can't be read as text.

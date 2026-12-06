@@ -2,13 +2,18 @@
 //! folder the user added.
 //!
 //! Folders are read where they are. Nothing is moved, copied or indexed into
-//! a vault. Every sub-folder is listed, even one with no text files in it,
-//! so the tree matches the disk; common build or dependency folders are left
-//! out, and hidden ones (names starting with a dot) unless the user shows
-//! hidden files. Images, PDFs, apps and other binary files are never listed:
-//! mscribe is for text.
+//! a vault, and a folder is read one level at a time: the sidebar folder
+//! itself, then each sub-folder as it's opened. (Reading a large folder such
+//! as the home folder all the way down was slow, and asked for access to
+//! protected folders the user never opened.) Every sub-folder is listed, even
+//! one with no text files in it, so the tree matches the disk; common build
+//! or dependency folders are left out, and hidden ones (names starting with a
+//! dot) unless the user shows hidden files. Images, PDFs, apps and other
+//! binary files are never listed: mscribe is for text.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Folder names never worth showing in a Markdown library.
 const SKIP_DIRS: &[&str] = &["node_modules", "target", "build", "dist", "__pycache__", "venv"];
@@ -27,17 +32,30 @@ pub struct Node {
     pub name: String,
     pub path: PathBuf,
     pub kind: NodeKind,
-    /// Folders first, then files, each sorted case-insensitively.
+    /// Folders first, then files, each sorted case-insensitively. Empty for
+    /// a folder that hasn't been read (see `loaded`).
     pub children: Vec<Node>,
+    /// A folder whose contents have been read. Sub-folders are read when
+    /// they're opened.
+    pub loaded: bool,
 }
 
 impl Node {
-    /// Number of listed (text) files at or below this node.
-    pub fn file_count(&self) -> usize {
-        match self.kind {
-            NodeKind::File => 1,
-            NodeKind::Folder => self.children.iter().map(Node::file_count).sum(),
+    /// The number of text files directly in this folder, once it's been read.
+    pub fn file_count(&self) -> Option<usize> {
+        (self.kind == NodeKind::Folder && self.loaded)
+            .then(|| self.children.iter().filter(|c| c.kind == NodeKind::File).count())
+    }
+
+    /// The folder at `path`, if it's this node or among the read ones below it.
+    pub fn find(&self, path: &Path) -> Option<&Node> {
+        if self.path == path {
+            return Some(self);
         }
+        if !path.starts_with(&self.path) {
+            return None;
+        }
+        self.children.iter().find_map(|c| c.find(path))
     }
 }
 
@@ -278,22 +296,41 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".into())
 }
 
-/// Scan `root` for text files and folders. With `show_hidden`, hidden files
-/// and folders (names starting with a dot) are listed too.
-pub fn scan(root: &Path, show_hidden: bool) -> Node {
+/// Read `root` one level down, and each folder in `open` below it that's
+/// reachable through other open folders: what the sidebar shows. With
+/// `show_hidden`, hidden files and folders are listed too. Stops early, with
+/// what it has, once `cancel` is set (the folder was removed meanwhile).
+pub fn scan(root: &Path, show_hidden: bool, open: &HashSet<PathBuf>, cancel: &AtomicBool) -> Node {
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
-    let children = scan_children(root, 0, show_hidden);
-    Node { name, path: root.to_path_buf(), kind: NodeKind::Folder, children }
+    let mut node = Node { name, path: root.to_path_buf(), kind: NodeKind::Folder, children: Vec::new(), loaded: false };
+    load(&mut node, 0, show_hidden, open, cancel);
+    node
 }
 
-fn scan_children(dir: &Path, depth: usize, show_hidden: bool) -> Vec<Node> {
-    if depth > MAX_DEPTH {
-        return Vec::new();
+/// Read `node`'s folder, then the open folders inside it.
+fn load(node: &mut Node, depth: usize, show_hidden: bool, open: &HashSet<PathBuf>, cancel: &AtomicBool) {
+    if depth > MAX_DEPTH || cancel.load(Ordering::Relaxed) {
+        return;
     }
+    node.children = read_level(&node.path, show_hidden, cancel);
+    node.loaded = true;
+    for child in &mut node.children {
+        if child.kind == NodeKind::Folder && open.contains(&child.path) {
+            load(child, depth + 1, show_hidden, open, cancel);
+        }
+    }
+}
+
+/// The entries of one folder, sub-folders unread: listed folders first, then
+/// text files, each sorted case-insensitively.
+fn read_level(dir: &Path, show_hidden: bool, cancel: &AtomicBool) -> Vec<Node> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut folders = Vec::new();
     let mut files = Vec::new();
     for entry in entries.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') && !show_hidden {
@@ -307,10 +344,9 @@ fn scan_children(dir: &Path, depth: usize, show_hidden: bool) -> Vec<Node> {
             }
             // Listed even with no text files in it: left out, a folder looked
             // like a missing one.
-            let children = scan_children(&path, depth + 1, show_hidden);
-            folders.push(Node { name, path, kind: NodeKind::Folder, children });
+            folders.push(Node { name, path, kind: NodeKind::Folder, children: Vec::new(), loaded: false });
         } else if is_text_name(&path) {
-            files.push(Node { name, path, kind: NodeKind::File, children: Vec::new() });
+            files.push(Node { name, path, kind: NodeKind::File, children: Vec::new(), loaded: false });
         }
     }
     let by_name = |a: &Node, b: &Node| a.name.to_lowercase().cmp(&b.name.to_lowercase());
@@ -318,6 +354,27 @@ fn scan_children(dir: &Path, depth: usize, show_hidden: bool) -> Vec<Node> {
     files.sort_by(by_name);
     folders.extend(files);
     folders
+}
+
+/// Every text file anywhere under `root`, as the sidebar would list them
+/// (same folders left out), for Find in Files: walked only when the user
+/// searches, and stopped once `cancel` is set (a newer search, or the folder
+/// was removed).
+pub fn text_files_below(root: &Path, show_hidden: bool, cancel: &AtomicBool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, show_hidden: bool, cancel: &AtomicBool, out: &mut Vec<PathBuf>) {
+        if depth > MAX_DEPTH || cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        for node in read_level(dir, show_hidden, cancel) {
+            match node.kind {
+                NodeKind::Folder => walk(&node.path, depth + 1, show_hidden, cancel, out),
+                NodeKind::File => out.push(node.path),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, show_hidden, cancel, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -332,8 +389,16 @@ mod tests {
         root
     }
 
+    fn no_cancel() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+
+    fn names(node: &Node) -> Vec<&str> {
+        node.children.iter().map(|n| n.name.as_str()).collect()
+    }
+
     #[test]
-    fn finds_text_files_and_lists_every_folder() {
+    fn reads_one_level_and_opened_folders_only() {
         let root = temp_tree("scan");
         fs::create_dir_all(root.join("docs/deep")).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
@@ -341,29 +406,55 @@ mod tests {
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         fs::write(root.join("README.md"), "# hi").unwrap();
         fs::write(root.join("Notes.MARKDOWN"), "x").unwrap();
-        fs::write(root.join("docs/deep/a.md"), "x").unwrap();
+        fs::write(root.join("docs/a.md"), "x").unwrap();
+        fs::write(root.join("docs/deep/b.md"), "x").unwrap();
         fs::write(root.join("src/main.rs"), "x").unwrap();
         fs::create_dir_all(root.join("images")).unwrap();
         fs::write(root.join("images/photo.png"), "x").unwrap();
         fs::write(root.join(".git/HEAD.md"), "x").unwrap();
         fs::write(root.join("node_modules/pkg/README.md"), "x").unwrap();
-
         fs::write(root.join(".zshrc"), "export X=1").unwrap();
 
-        let tree = scan(&root, false);
-        let names: Vec<_> = tree.children.iter().map(|n| n.name.as_str()).collect();
+        // Only the top level is read: sub-folders are listed but not read.
+        let tree = scan(&root, false, &HashSet::new(), &no_cancel());
         // Folders first. images is listed though it holds only a PNG; .git,
         // .zshrc and node_modules are left out.
-        assert_eq!(names, ["docs", "images", "src", "Notes.MARKDOWN", "README.md"]);
-        assert_eq!(tree.children[0].children[0].name, "deep");
-        assert!(tree.children[1].children.is_empty(), "the PNG isn't listed");
-        assert_eq!(tree.file_count(), 4);
+        assert_eq!(names(&tree), ["docs", "images", "src", "Notes.MARKDOWN", "README.md"]);
+        assert_eq!(tree.file_count(), Some(2));
+        assert!(!tree.children[0].loaded && tree.children[0].children.is_empty(), "docs isn't read");
+        assert_eq!(tree.children[0].file_count(), None);
+
+        // Opening docs reads it (and only it: deep stays unread).
+        let open = HashSet::from([root.join("docs")]);
+        let tree = scan(&root, false, &open, &no_cancel());
+        let docs = tree.find(&root.join("docs")).unwrap();
+        assert_eq!(names(docs), ["deep", "a.md"]);
+        assert_eq!(docs.file_count(), Some(1));
+        assert!(!docs.children[0].loaded);
+        // An open folder inside an unopened one isn't reached.
+        let tree = scan(&root, false, &HashSet::from([root.join("docs/deep")]), &no_cancel());
+        assert!(!tree.find(&root.join("docs")).unwrap().loaded);
 
         // Showing hidden files lists .git and .zshrc too (node_modules stays out).
-        let tree = scan(&root, true);
-        let names: Vec<_> = tree.children.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, [".git", "docs", "images", "src", ".zshrc", "Notes.MARKDOWN", "README.md"]);
-        assert_eq!(tree.file_count(), 6);
+        let tree = scan(&root, true, &HashSet::new(), &no_cancel());
+        assert_eq!(names(&tree), [".git", "docs", "images", "src", ".zshrc", "Notes.MARKDOWN", "README.md"]);
+
+        // Find in Files walks the whole folder, as the sidebar would list it.
+        let mut all = text_files_below(&root, false, &no_cancel());
+        all.sort();
+        let all: Vec<_> = all.iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(all, ["Notes.MARKDOWN", "README.md", "docs/a.md", "docs/deep/b.md", "src/main.rs"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops() {
+        let root = temp_tree("cancel");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/c.md"), "x").unwrap();
+        let cancelled = AtomicBool::new(true);
+        assert!(scan(&root, false, &HashSet::new(), &cancelled).children.is_empty());
+        assert!(text_files_below(&root, false, &cancelled).is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -383,7 +474,8 @@ mod tests {
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/a.md"), "x").unwrap();
         for show_hidden in [false, true] {
-            let names: Vec<_> = scan(&root, show_hidden).children.iter().map(|n| n.name.clone()).collect();
+            let tree = scan(&root, show_hidden, &HashSet::new(), &no_cancel());
+            let names: Vec<_> = tree.children.iter().map(|n| n.name.clone()).collect();
             assert_eq!(names, ["docs"], "show hidden: {show_hidden}");
         }
         assert!(is_package(&root.join("Evil.app")));
@@ -429,7 +521,7 @@ mod tests {
 
     #[test]
     fn missing_folder_scans_empty() {
-        let tree = scan(Path::new("/definitely/not/here"), false);
+        let tree = scan(Path::new("/definitely/not/here"), false, &HashSet::new(), &no_cancel());
         assert!(tree.children.is_empty());
         assert_eq!(tree.name, "here");
     }

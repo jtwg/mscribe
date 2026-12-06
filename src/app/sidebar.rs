@@ -28,7 +28,8 @@ pub(super) struct Row {
     kind: NodeKind,
     is_root: bool,
     expanded: bool,
-    count: usize,
+    /// Text files directly in a folder, once it's been read.
+    count: Option<usize>,
     /// A muted line in place of an entry (an empty or missing folder).
     note: Option<&'static str>,
 }
@@ -50,6 +51,19 @@ struct Target {
 
 impl MainWindow {
     pub(super) fn rows(&self) -> Vec<Row> {
+        /// A muted line in an open folder: still being read, or nothing in it.
+        fn note_row(depth: usize, path: &Path, note: &'static str) -> Row {
+            Row {
+                depth,
+                name: String::new(),
+                path: path.to_path_buf(),
+                kind: NodeKind::File,
+                is_root: false,
+                expanded: false,
+                count: None,
+                note: Some(note),
+            }
+        }
         fn walk(node: &Node, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Row>) {
             for child in &node.children {
                 let is_open = expanded.contains(&child.path);
@@ -64,7 +78,13 @@ impl MainWindow {
                     note: None,
                 });
                 if child.kind == NodeKind::Folder && is_open {
-                    walk(child, depth + 1, expanded, out);
+                    if !child.loaded {
+                        out.push(note_row(depth + 1, &child.path, "Reading…"));
+                    } else if child.children.is_empty() {
+                        out.push(note_row(depth + 1, &child.path, "No text files"));
+                    } else {
+                        walk(child, depth + 1, expanded, out);
+                    }
                 }
             }
         }
@@ -82,7 +102,7 @@ impl MainWindow {
                 kind: NodeKind::Folder,
                 is_root: true,
                 expanded: is_open,
-                count: folder.tree.as_ref().map(Node::file_count).unwrap_or(0),
+                count: folder.tree.as_ref().and_then(Node::file_count),
                 note: None,
             });
             // Whether the folder is missing comes from the background scan,
@@ -95,7 +115,7 @@ impl MainWindow {
             } else {
                 match &folder.tree {
                     None => Some("Scanning…"),
-                    Some(tree) if tree.children.is_empty() => Some("No readable text files"),
+                    Some(tree) if tree.children.is_empty() => Some("No text files"),
                     Some(tree) => {
                         walk(tree, 1, &self.expanded, &mut rows);
                         None
@@ -103,16 +123,7 @@ impl MainWindow {
                 }
             };
             if let Some(note) = note {
-                rows.push(Row {
-                    depth: 1,
-                    name: String::new(),
-                    path: folder.path.clone(),
-                    kind: NodeKind::File,
-                    is_root: false,
-                    expanded: false,
-                    count: 0,
-                    note: Some(note),
-                });
+                rows.push(note_row(1, &folder.path, note));
             }
         }
         rows
@@ -122,7 +133,15 @@ impl MainWindow {
         match kind {
             NodeKind::Folder => {
                 if !self.expanded.remove(&path) {
+                    // Opening a folder reads it, if it hasn't been read.
+                    let unread = self
+                        .folders
+                        .iter()
+                        .position(|f| f.tree.as_ref().and_then(|t| t.find(&path)).is_some_and(|n| !n.loaded));
                     self.expanded.insert(path);
+                    if let Some(ix) = unread {
+                        self.rescan(ix, cx);
+                    }
                 }
                 cx.notify();
             }
@@ -333,6 +352,8 @@ impl MainWindow {
                 self.expanded.insert(d.clone());
                 dir = d.parent().map(Path::to_path_buf).filter(|p| self.root_of(p).is_some());
             }
+            // The folders just opened are read, so the row appears.
+            self.rescan_containing(&file, cx);
             self.settings.sidebar_visible = true;
             self.start_rename(file, window, cx);
         } else {
@@ -571,9 +592,10 @@ impl MainWindow {
                         .child(label)
                         .children(subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(s))),
                 )
-                .when(row.kind == NodeKind::Folder && (!row.expanded || row.is_root), |d| {
-                    d.child(div().text_xs().text_color(muted).child(row.count.to_string()))
-                })
+                .when_some(
+                    row.count.filter(|_| row.kind == NodeKind::Folder && (!row.expanded || row.is_root)),
+                    |d, n| d.child(div().text_xs().text_color(muted).child(n.to_string())),
+                )
                 .when(row.is_root, |d| {
                     d.child(
                         Button::new(("remove", ix))

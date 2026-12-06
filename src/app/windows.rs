@@ -292,9 +292,13 @@ impl MainWindow {
                     Some(i) => folders.push(self.folders.remove(i)),
                     None => {
                         self.expanded.insert(path.clone());
-                        folders.push(Folder { path: path.clone(), tree: None, missing: false });
+                        folders.push(Folder::new(path.clone()));
                     }
                 }
+            }
+            // What's left was removed in the other window: stop its scans.
+            for removed in &self.folders {
+                removed.stop_scan();
             }
             self.folders = folders;
             self.settings = new.clone();
