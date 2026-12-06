@@ -523,8 +523,16 @@ impl MainWindow {
             ThemeChoice::Light => false,
             _ => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
         };
-        let registry = ThemeRegistry::global(cx);
-        let (light, dark_cfg) = (registry.default_light_theme().clone(), registry.default_dark_theme().clone());
+        let config = |dark: bool| {
+            serde_json::from_value::<ThemeConfig>(MarkdownPalette::builtin(dark).to_theme_json())
+                .map(Rc::new)
+                .unwrap_or_else(|_| {
+                    // Can't happen (tested); GPUI Kit's own themes, then.
+                    let registry = ThemeRegistry::global(cx);
+                    if dark { registry.default_dark_theme() } else { registry.default_light_theme() }.clone()
+                })
+        };
+        let (light, dark_cfg) = (config(false), config(true));
         Theme::update(cx, |theme| {
             theme.light_theme = light;
             theme.dark_theme = dark_cfg;

@@ -201,6 +201,64 @@ impl MarkdownPalette {
         }
     }
 
+    /// mscribe's own Light ("paper") or Dark theme. Calm colors for long
+    /// reading: no pure white or black, body text around 11 to 13:1 rather
+    /// than the 20:1 of black on white, and quiet accents that all stay
+    /// above 4.5:1.
+    pub fn builtin(dark: bool) -> Self {
+        let rgb = |hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+        let (name, background, text, heading, link, code, emphasis, marker, list_marker, code_type, muted, selection) =
+            if dark {
+                (
+                    "mscribe Dark",
+                    0x221F1C, // a warm charcoal gray, not black
+                    0xDAD3C7,
+                    0xEEE8DD,
+                    0x7FA7CF, // soft blue
+                    0xD0A070, // amber
+                    0xB9A3D6, // lavender
+                    0xC9B26B,
+                    0xD08A8A,
+                    0x8FBFA8,
+                    0x938B7F,
+                    0x463F35,
+                )
+            } else {
+                (
+                    "mscribe Light",
+                    0xF4EEE2, // warm paper, not white
+                    0x2D2924,
+                    0x211D18,
+                    0x2F5F8A, // muted blue
+                    0x7A4B2A, // brown
+                    0x5A4A7A, // dusty violet
+                    0x80621A,
+                    0x8A4A4A,
+                    0x3F6B5A,
+                    0x6E675C,
+                    0xDDD3BF,
+                )
+            };
+        let (background, text) = (rgb(background), rgb(text));
+        Self {
+            name: name.into(),
+            background,
+            text,
+            original_text_contrast: text.contrast(background),
+            text_brightened: false,
+            heading: rgb(heading),
+            link: rgb(link),
+            code: rgb(code),
+            emphasis: rgb(emphasis),
+            marker: rgb(marker),
+            list_marker: rgb(list_marker),
+            code_type: rgb(code_type),
+            muted: rgb(muted),
+            selection: rgb(selection),
+            cursor: text,
+        }
+    }
+
     /// A GPUI Kit theme config (the same JSON shape as its theme files).
     pub fn to_theme_json(&self) -> serde_json::Value {
         let bg = self.background;
@@ -339,5 +397,29 @@ mod tests {
             serde_json::from_value::<ThemeConfig>(p.to_theme_json()).unwrap_or_else(|e| panic!("{}: {e}", t.name));
         }
         eprintln!("{} themes converted; brightened: {}", themes.len(), dim.join(", "));
+    }
+
+    #[test]
+    fn the_built_in_themes_are_calm_and_readable() {
+        for dark in [false, true] {
+            let p = MarkdownPalette::builtin(dark);
+            serde_json::from_value::<ThemeConfig>(p.to_theme_json()).unwrap_or_else(|e| panic!("{}: {e}", p.name));
+            assert_eq!(p.background.is_dark(), dark, "{}", p.name);
+            let text = p.text.contrast(p.background);
+            assert!((10.0..=15.0).contains(&text), "{}: body text {text:.1}:1", p.name);
+            for (role, c) in [
+                ("heading", p.heading),
+                ("link", p.link),
+                ("code", p.code),
+                ("emphasis", p.emphasis),
+                ("marker", p.marker),
+                ("list marker", p.list_marker),
+                ("code type", p.code_type),
+                ("muted", p.muted),
+            ] {
+                let ratio = c.contrast(p.background);
+                assert!(ratio >= 4.5, "{} {role}: {ratio:.1}:1", p.name);
+            }
+        }
     }
 }
