@@ -589,7 +589,16 @@ impl DocView {
 
     /// Follow a link clicked in the preview.
     fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let target = links::resolve(href, self.document_dir().as_deref());
+        self.follow_link_from(href, self.file.clone(), window, cx);
+    }
+
+    /// Follow a link in `source`'s text: relative links resolve against its
+    /// folder, and `#heading` links go to its headings. A popped-out table
+    /// passes the file it came from, which this tab may no longer show
+    /// (review #25).
+    fn follow_link_from(&mut self, href: &str, source: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let base = source.as_ref().and_then(|f| f.parent()).map(Path::to_path_buf);
+        let target = links::resolve(href, base.as_deref());
         match target {
             LinkTarget::Web(url) => cx.open_url(&url),
             LinkTarget::OtherUrl { url, scheme } => {
@@ -601,7 +610,11 @@ impl DocView {
                     cx.open_url(&url)
                 });
             }
-            LinkTarget::Anchor(anchor) => self.jump_to_anchor(&anchor, window, cx),
+            LinkTarget::Anchor(anchor) => match anchor_action(self.file.as_deref(), source.as_deref()) {
+                AnchorAction::Jump => self.jump_to_anchor(&anchor, window, cx),
+                AnchorAction::Open(path) => cx.emit(DocEvent::Open { path, anchor: Some(anchor) }),
+                AnchorAction::Nothing => {}
+            },
             LinkTarget::Markdown { path, anchor } => {
                 if self.file.as_ref() == Some(&path) {
                     if let Some(anchor) = anchor {
@@ -881,6 +894,7 @@ impl DocView {
         // A popped-out table follows links and loads images by the same rules.
         let table_view = view.clone();
         let table_base = base.clone();
+        let table_source = self.file.clone();
         let scroll = self.preview_scroll.clone();
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
@@ -925,6 +939,7 @@ impl DocView {
                     .table_actions(move |table: &TableData, _, _| {
                         let table = table.clone();
                         let (view, base, image) = (table_view.clone(), table_base.clone(), image.clone());
+                        let source = table_source.clone();
                         let info = format!(
                             "{} columns · {} rows · scroll sideways if cut off",
                             table.headers.len(),
@@ -940,13 +955,19 @@ impl DocView {
                                     let handle = window.window_handle();
                                     let view = view.clone();
                                     let base = base.clone();
+                                    // Links resolve against the file the table came from, even
+                                    // if this tab shows another one by then (review #25).
+                                    let source = source.clone();
                                     let links = crate::table_window::TableLinks {
                                         follow: Arc::new(move |href: &str, cx: &mut App| {
                                             let href = href.to_string();
-                                            let view = view.clone();
+                                            let (view, source) = (view.clone(), source.clone());
                                             let _ = handle.update(cx, move |_, window, cx| {
                                                 window.activate_window();
-                                                view.update(cx, |this, cx| this.follow_link(&href, window, cx)).ok();
+                                                view.update(cx, |this, cx| {
+                                                    this.follow_link_from(&href, source, window, cx)
+                                                })
+                                                .ok();
                                             });
                                         }),
                                         describe: Arc::new(move |href: &str| links::describe(href, base.as_deref())),
@@ -1093,4 +1114,40 @@ fn allowed_image(base: Option<PathBuf>, roots: Vec<PathBuf>) -> crate::table_win
         links::ImageDecision::Data => ImageSource::from(uri.clone()),
         links::ImageDecision::Blocked => ImageSource::from(PathBuf::from("/nonexistent/mscribe-image-blocked")),
     })
+}
+
+/// What a `#heading` link from `source`'s text does in a tab showing `current`.
+#[derive(Debug, PartialEq)]
+enum AnchorAction {
+    /// The tab still shows the link's document: scroll to the heading.
+    Jump,
+    /// The tab shows another file now: open the link's document at the heading.
+    Open(PathBuf),
+    /// The link came from an unsaved document that's no longer shown.
+    Nothing,
+}
+
+fn anchor_action(current: Option<&Path>, source: Option<&Path>) -> AnchorAction {
+    match source {
+        _ if current == source => AnchorAction::Jump,
+        Some(path) => AnchorAction::Open(path.to_path_buf()),
+        None => AnchorAction::Nothing,
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::{AnchorAction, anchor_action};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn heading_links_go_to_the_document_they_came_from() {
+        let (a, b) = (Path::new("/notes/a.md"), Path::new("/notes/b.md"));
+        assert_eq!(anchor_action(Some(a), Some(a)), AnchorAction::Jump);
+        assert_eq!(anchor_action(None, None), AnchorAction::Jump);
+        // The tab moved on to b.md after the table popped out of a.md.
+        assert_eq!(anchor_action(Some(b), Some(a)), AnchorAction::Open(PathBuf::from("/notes/a.md")));
+        // Popped out of an unsaved document, which has since been replaced.
+        assert_eq!(anchor_action(Some(b), None), AnchorAction::Nothing);
+    }
 }
