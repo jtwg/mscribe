@@ -677,8 +677,6 @@ impl MainWindow {
 
     // ---- Rendering -------------------------------------------------------
 
-    /// With the sidebar hidden, a folder tab at the window's left edge, in
-    /// the sidebar's colours, brings it back.
     /// The button that shows and hides the sidebar: the sidebar symbol
     /// Finder, Mail and Notes use, at the left end of the top bar (over the
     /// sidebar while it's shown, in the first document's tab bar while not).

@@ -671,8 +671,7 @@ impl MainWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted)
                             .child(if searching { "SEARCH" } else { "FOLDERS" }),
-                    )
-
+                    ),
             )
             .children(search_panel)
             .when(!searching, |d| d.child(

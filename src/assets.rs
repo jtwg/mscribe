@@ -60,7 +60,6 @@ mod tests {
             IconName::MoveHorizontal,
             IconName::SquareSplitHorizontal,
             IconName::ChevronRight,
-            IconName::ChevronLeft,
             IconName::Regex,
             IconName::WholeWord,
             IconName::X,
