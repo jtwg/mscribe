@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 
-use crate::app::{Status, ToggleSidebar};
+use crate::app::Status;
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -48,6 +48,9 @@ struct Target {
     kind: NodeKind,
     is_root: bool,
 }
+
+/// The sidebar's width.
+pub(super) const SIDEBAR_WIDTH: f32 = 272.;
 
 impl MainWindow {
     pub(super) fn rows(&self) -> Vec<Row> {
@@ -505,6 +508,7 @@ impl MainWindow {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Built first: it needs `cx` mutably, the rest borrows the theme.
         let search_panel = self.files_search.active.then(|| self.render_files_search(cx));
+        let sidebar_button = self.render_sidebar_button(cx);
         let theme = cx.theme();
         let (fg, muted, active_bg, hover_bg) =
             (theme.sidebar_foreground, theme.muted_foreground, theme.sidebar_accent, theme.secondary_hover);
@@ -614,12 +618,24 @@ impl MainWindow {
 
         v_flex()
             .h_full()
-            .w(px(272.))
+            .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .bg(theme.sidebar)
             .text_color(fg)
             .border_r_1()
             .border_color(theme.sidebar_border)
+            // The top bar runs across the sidebar too, as tall as the tab bar
+            // beside it, with the button that hides the sidebar.
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(31.))
+                    .px_2()
+                    .bg(theme.title_bar)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(sidebar_button),
+            )
             .child(
                 h_flex()
                     .px_3()
@@ -656,15 +672,7 @@ impl MainWindow {
                             .text_color(muted)
                             .child(if searching { "SEARCH" } else { "FOLDERS" }),
                     )
-                    // Collapse the sidebar into the folder tab at the left edge.
-                    .child(
-                        Button::new("hide-sidebar")
-                            .icon(IconName::X)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Hide Sidebar (⌃⌘S)")
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx))),
-                    ),
+
             )
             .children(search_panel)
             .when(!searching, |d| d.child(

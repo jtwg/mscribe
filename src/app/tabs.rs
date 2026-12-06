@@ -768,6 +768,10 @@ impl MainWindow {
             .bg(bar_bg)
             .border_b_1()
             .border_color(border)
+            // With the sidebar hidden, its button is at the left of the first bar.
+            .when(g == 0 && !self.settings.sidebar_visible, |d| {
+                d.child(div().px_2().flex_none().child(self.render_sidebar_button(cx)))
+            })
             .child(
                 h_flex()
                     .id(("tab-strip", g))
