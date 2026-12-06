@@ -129,6 +129,9 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "nim",
     "vue",
     "svelte",
+    // Assembly language.
+    "asm",
+    "s",
 ];
 
 /// Files without an extension that are text by convention.
@@ -405,6 +408,8 @@ mod tests {
             ".gitignore",
             "setup.csh",
             "env.ksh",
+            "boot.asm",
+            "start.S",
         ] {
             assert!(is_text_name(Path::new(name)), "{name}");
         }
