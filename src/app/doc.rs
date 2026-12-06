@@ -1074,6 +1074,7 @@ impl Render for DocView {
                     .into_any_element(),
             }
         };
+        self.repaint_matches_if_theme_changed(cx);
         let find_bar = self.render_find_bar(cx);
         let disk_notice = self.render_disk_notice(cx);
         let review = self.render_review(cx);

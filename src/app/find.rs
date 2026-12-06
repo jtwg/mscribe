@@ -6,14 +6,15 @@
 //! source in Edit view, the rendered text in Read view, and both in Split
 //! view, where the two lists of matches are merged (see `search::merge`): a
 //! match counts once whichever side it's on, and both panes go to it.
-//! Every match is highlighted in amber, faintly, and the current one
-//! strongly: see `match_colors`.
+//! The current match is inverted, the page's colour on the text's; the
+//! others are tinted faintly with the text colour: see `match_colors`.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Input, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+    Input, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, TextDecoration,
+    TextDecorationCollection,
 };
 use gpui_kit::component::text::RangeHighlight;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -38,6 +39,11 @@ pub(super) struct FindState {
     error: Option<String>,
     /// The editor's match highlights.
     decorations: Option<RangeDecorationCollection>,
+    /// The editor's current match, inverted.
+    current_decoration: Option<TextDecorationCollection>,
+    /// The page and text colours the highlights were painted with: a
+    /// theme change repaints them.
+    painted_with: Option<(Hsla, Hsla)>,
     /// A match to go to once it's been found (from Find in Files), as a
     /// range of the source.
     pending_target: Option<std::ops::Range<usize>>,
@@ -332,27 +338,29 @@ impl DocView {
     /// Highlight the matches in both panes, the current one more strongly.
     /// Only while the bar is shown; Find Next with the bar closed just
     /// selects the match.
+    /// Repaint the match highlights if the theme changed since they were
+    /// painted (switching theme, or macOS changing appearance).
+    pub(super) fn repaint_matches_if_theme_changed(&mut self, cx: &mut Context<Self>) {
+        let now = (cx.theme().background, cx.theme().foreground);
+        if self.find.painted_with.is_some_and(|then| then != now) {
+            self.paint_matches(cx);
+        }
+    }
+
     fn paint_matches(&mut self, cx: &mut Context<Self>) {
         let showing = self.find.bar.is_some();
-        let colors = match_colors(cx.theme().background, cx.theme().foreground, cx.theme().yellow);
+        let colors = match_colors(cx.theme().background, cx.theme().foreground);
+        self.find.painted_with = Some((cx.theme().background, cx.theme().foreground));
         let current = self.find.current;
-        let color = |i: usize| if Some(i) == current { colors.current } else { colors.other };
 
         let decorations: Vec<RangeDecoration> = if showing {
             self.find
                 .hits
                 .iter()
                 .enumerate()
-                .filter_map(|(i, h)| h.source.clone().map(|r| (i, r)))
-                .flat_map(|(i, r)| {
-                    let fill =
-                        RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(color(i));
-                    // The current match is framed too, so it's quick to spot.
-                    let frame = (Some(i) == current).then(|| {
-                        RangeDecoration::new(r).with_style(RangeDecorationStyle::Frame).with_color(colors.frame)
-                    });
-                    std::iter::once(fill).chain(frame)
-                })
+                .filter(|(i, _)| Some(*i) != current)
+                .filter_map(|(_, h)| h.source.clone())
+                .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(colors.other))
                 .collect()
         } else {
             Vec::new()
@@ -365,13 +373,43 @@ impl DocView {
             }
             None => {}
         }
+        // The current match, inverted.
+        let inverted: Vec<TextDecoration> = current
+            .filter(|_| showing)
+            .and_then(|i| self.find.hits.get(i))
+            .and_then(|h| h.source.clone())
+            .map(|r| {
+                let style = HighlightStyle {
+                    color: Some(colors.current_text),
+                    background_color: Some(colors.current),
+                    ..Default::default()
+                };
+                vec![TextDecoration::new(r, style)]
+            })
+            .unwrap_or_default();
+        match &self.find.current_decoration {
+            Some(collection) => collection.set(inverted, cx),
+            None if !inverted.is_empty() => {
+                let collection = self.editor.update(cx, |e, cx| e.create_decorations_collection(inverted, cx));
+                self.find.current_decoration = Some(collection);
+            }
+            None => {}
+        }
 
         let highlights: Vec<RangeHighlight> = if showing {
             self.find
                 .hits
                 .iter()
                 .enumerate()
-                .filter_map(|(i, h)| h.rendered.clone().map(|r| RangeHighlight::new(r, color(i))))
+                .filter_map(|(i, h)| {
+                    h.rendered.clone().map(|r| {
+                        if Some(i) == current {
+                            RangeHighlight::new(r, colors.current).with_foreground(colors.current_text)
+                        } else {
+                            RangeHighlight::new(r, colors.other)
+                        }
+                    })
+                })
                 .collect()
         } else {
             Vec::new()
@@ -552,74 +590,71 @@ mod tests {
 /// Find's highlight colours.
 #[derive(Debug)]
 struct MatchColors {
+    /// The current match: its background and its text, inverted.
     current: Hsla,
+    current_text: Hsla,
+    /// The other matches' background.
     other: Hsla,
-    /// The frame around the current match in the source.
-    frame: Hsla,
 }
 
-/// Find's colours for any theme, from its own yellow. The highlight is the
-/// theme's yellow hue at nearly the page's brightness, so it reads as a
-/// colour rather than a light or dark patch: a light yellow on a light page,
-/// a dark gold on a dark one. It starts well away from the page and comes
-/// closer until the theme's text on it is readable: 5:1, or 90% of the
-/// theme's own contrast if that's lower. The other matches are half as far
-/// from the page; the frame is the theme's yellow. Solid colours, so the
-/// text stays crisp. (The selection colour used before was too faint in
-/// some themes; a fixed colour would clash with imported ones.)
-fn match_colors(background: Hsla, text: Hsla, yellow: Hsla) -> MatchColors {
-    let (bg, fg) = (Rgba::from(background), Rgba::from(text));
-    let target = (contrast(bg, fg) * 0.9).min(5.0);
-    let toward_middle = if background.l < 0.5 { 1.0 } else { -1.0 };
-    let at =
-        |offset: f32| hsla(yellow.h, yellow.s.max(0.65), (background.l + toward_middle * offset).clamp(0., 1.), 1.);
-    let mut offset = 0.30;
-    while offset > 0.0 && contrast(Rgba::from(at(offset)), fg) < target {
-        offset -= 0.005;
-    }
-    let offset = offset.max(0.0);
-    MatchColors { current: at(offset), other: at(offset * 0.5), frame: yellow }
-}
-
-/// WCAG contrast ratio between two colours.
-fn contrast(x: Rgba, y: Rgba) -> f32 {
-    let lum = |c: Rgba| {
-        let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
-    };
-    let (a, b) = (lum(x), lum(y));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+/// Only the theme's own two colours, so they work in any theme, imported
+/// ones included, with nothing to clash: the current match inverted (the
+/// page's colour on the text's), as readable as the theme itself and
+/// unmistakable; the others tinted with the text colour, which moves the
+/// page toward the text, so they're visible and stay readable.
+fn match_colors(background: Hsla, text: Hsla) -> MatchColors {
+    MatchColors { current: text, current_text: background, other: text.opacity(0.20) }
 }
 
 #[cfg(test)]
 mod match_color_tests {
-    use super::{contrast, match_colors};
+    use super::match_colors;
     use gpui_kit::{Hsla, Rgba, rgb};
 
+    /// WCAG contrast ratio between two colours.
+    fn contrast(x: Rgba, y: Rgba) -> f32 {
+        let lum = |c: Rgba| {
+            let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+        };
+        let (a, b) = (lum(x), lum(y));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// `top` (translucent) painted over `under`.
+    fn over(top: Hsla, under: Rgba) -> Rgba {
+        let t = Rgba::from(top);
+        let a = t.a;
+        Rgba {
+            r: t.r * a + under.r * (1. - a),
+            g: t.g * a + under.g * (1. - a),
+            b: t.b * a + under.b * (1. - a),
+            a: 1.,
+        }
+    }
+
     #[test]
-    fn matches_are_visible_and_readable_in_any_theme() {
-        // (name, background, text, yellow): mscribe's own, then Terminal
-        // themes of different kinds.
-        for (name, bg, text, yellow) in [
-            ("mscribe Light", 0xF4EEE2, 0x2D2924, 0x80621A),
-            ("mscribe Dark", 0x221F1C, 0xDAD3C7, 0xC9B26B),
-            ("SynthWave", 0x262335, 0xFFFFFF, 0xF3E70F),
-            ("Solarized Light", 0xFDF6E3, 0x657B83, 0xB58900),
-            ("Solarized Dark", 0x002B36, 0x839496, 0xB58900),
-            ("Black on white", 0xFFFFFF, 0x000000, 0xC4A000),
-            ("Green on black", 0x000000, 0x00FF00, 0xFFFF00),
+    fn matches_are_visible_and_readable_in_themes_with_readable_text() {
+        // (name, background, text): ours, then imported themes of different kinds.
+        for (name, bg, text) in [
+            ("mscribe Light", 0xF4EEE2, 0x2D2924),
+            ("mscribe Dark", 0x221F1C, 0xDAD3C7),
+            ("SynthWave", 0x262335, 0xFFFFFF),
+            ("Gruber Darker", 0x181818, 0xE4E4EF),
+            ("Black on white", 0xFFFFFF, 0x000000),
+            ("Green on black", 0x000000, 0x00FF00),
         ] {
             let (bg, text): (Rgba, Rgba) = (rgb(bg), rgb(text));
-            let c = match_colors(Hsla::from(bg), Hsla::from(text), Hsla::from(rgb(yellow)));
-            let (current, other) = (Rgba::from(c.current), Rgba::from(c.other));
-            // Readable: the theme's text on the highlight, at 5:1 or 90% of
-            // the theme's own contrast.
-            let floor = (contrast(bg, text) * 0.9).min(5.0) - 0.01;
-            assert!(contrast(current, text) >= floor, "{name}: current {:.1}:1", contrast(current, text));
-            assert!(contrast(other, text) >= floor, "{name}: other {:.1}:1", contrast(other, text));
-            // Visible: the current match differs from the page.
-            let d = ((current.r - bg.r).powi(2) + (current.g - bg.g).powi(2) + (current.b - bg.b).powi(2)).sqrt();
-            assert!(d >= 0.2, "{name}: current match only {d:.2} from the page");
+            let c = match_colors(Hsla::from(bg), Hsla::from(text));
+            // The current match is as readable as the theme: its colours swapped.
+            let (inverted, theme) = (contrast(Rgba::from(c.current), Rgba::from(c.current_text)), contrast(bg, text));
+            assert!((inverted - theme).abs() < 0.05, "{name}: {inverted:.2} vs {theme:.2}");
+            // The others: readable, and visible on the page.
+            let other = over(c.other, bg);
+            let ratio = contrast(other, text);
+            assert!(ratio >= 4.5, "{name}: text on another match {ratio:.1}:1");
+            let d = ((other.r - bg.r).powi(2) + (other.g - bg.g).powi(2) + (other.b - bg.b).powi(2)).sqrt();
+            assert!(d >= 0.2, "{name}: other matches only {d:.2} from the page");
         }
     }
 }

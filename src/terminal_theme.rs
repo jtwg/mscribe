@@ -207,38 +207,35 @@ impl MarkdownPalette {
     /// above 4.5:1.
     pub fn builtin(dark: bool) -> Self {
         let rgb = |hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-        let (name, background, text, heading, link, code, emphasis, marker, list_marker, code_type, muted, selection) =
-            if dark {
-                (
-                    "mscribe Dark",
-                    0x221F1C, // a warm charcoal gray, not black
-                    0xDAD3C7,
-                    0xEEE8DD,
-                    0x7FA7CF, // soft blue
-                    0xD0A070, // amber
-                    0xB9A3D6, // lavender
-                    0xC9B26B,
-                    0xD08A8A,
-                    0x8FBFA8,
-                    0x938B7F,
-                    0x463F35,
-                )
-            } else {
-                (
-                    "mscribe Light",
-                    0xF4EEE2, // warm paper, not white
-                    0x2D2924,
-                    0x211D18,
-                    0x2F5F8A, // muted blue
-                    0x7A4B2A, // brown
-                    0x5A4A7A, // dusty violet
-                    0x80621A,
-                    0x8A4A4A,
-                    0x3F6B5A,
-                    0x6E675C,
-                    0xDDD3BF,
-                )
-            };
+        let (name, background, text, heading, link, code, emphasis, marker, list_marker, code_type, muted) = if dark {
+            (
+                "mscribe Dark",
+                0x221F1C, // a warm charcoal gray, not black
+                0xDAD3C7,
+                0xEEE8DD,
+                0x7FA7CF, // soft blue
+                0xD0A070, // amber
+                0xB9A3D6, // lavender
+                0xC9B26B,
+                0xD08A8A,
+                0x8FBFA8,
+                0x938B7F,
+            )
+        } else {
+            (
+                "mscribe Light",
+                0xF4EEE2, // warm paper, not white
+                0x2D2924,
+                0x211D18,
+                0x2F5F8A, // muted blue
+                0x7A4B2A, // brown
+                0x5A4A7A, // dusty violet
+                0x80621A,
+                0x8A4A4A,
+                0x3F6B5A,
+                0x6E675C,
+            )
+        };
         let (background, text) = (rgb(background), rgb(text));
         Self {
             name: name.into(),
@@ -254,7 +251,9 @@ impl MarkdownPalette {
             list_marker: rgb(list_marker),
             code_type: rgb(code_type),
             muted: rgb(muted),
-            selection: rgb(selection),
+            // The text colour at a quarter strength over the page: clearly
+            // visible, with the text on it readable (see Find's matches).
+            selection: background.mix(text, 0.25),
             cursor: text,
         }
     }
@@ -280,8 +279,6 @@ impl MarkdownPalette {
                 "caret": h(self.cursor),
                 "selection.background": h(self.selection),
                 "link": h(self.link),
-                // Find highlights its matches in the theme's yellow.
-                "base.yellow": h(self.marker),
                 "link.hover": h(self.link.mix(fg, 0.3)),
                 "link.active": h(self.link),
                 "muted.background": h(raised),
