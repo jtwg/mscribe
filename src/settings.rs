@@ -75,6 +75,8 @@ pub struct Settings {
     /// Line height in the editor.
     pub editor_line_height: f32,
     pub show_line_numbers: bool,
+    /// List hidden files and folders (names starting with a dot) in the sidebar.
+    pub show_hidden_files: bool,
     /// Split view keeps the editor and preview scrolled together.
     pub sync_scrolling: bool,
     pub wrap_lines: bool,
@@ -100,6 +102,7 @@ impl Default for Settings {
             reading_line_height: 1.6,
             editor_line_height: 1.4,
             show_line_numbers: true,
+            show_hidden_files: false,
             sync_scrolling: true,
             wrap_lines: true,
             settings_pane: SettingsPane::Text,

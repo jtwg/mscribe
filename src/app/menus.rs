@@ -75,6 +75,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-cmd-2", ShowSplit, None),
         KeyBinding::new("alt-cmd-3", ShowRead, None),
         KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
+        KeyBinding::new("shift-cmd-.", ToggleHiddenFiles, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-f", Find, None),
@@ -184,6 +185,10 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::separator(),
             // Show/hide items name what they will do, per the HIG.
             MenuItem::action(if settings.sidebar_visible { "Hide Sidebar" } else { "Show Sidebar" }, ToggleSidebar),
+            MenuItem::action(
+                if settings.show_hidden_files { "Hide Hidden Files" } else { "Show Hidden Files" },
+                ToggleHiddenFiles,
+            ),
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),

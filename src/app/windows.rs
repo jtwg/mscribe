@@ -306,6 +306,7 @@ impl MainWindow {
             self.refresh_watches(cx);
         }
 
+        let hidden_changed = new.show_hidden_files != old.show_hidden_files;
         let theme_changed = new.theme != old.theme || new.raise_contrast != old.raise_contrast;
         self.settings = new;
         // Themes may have been imported or removed in the other window.
@@ -317,6 +318,9 @@ impl MainWindow {
         // Every document takes the shared settings (Vim, history, editor
         // options, folders), keeping its own view.
         self.share(window, cx);
+        if hidden_changed {
+            self.rescan_all(cx);
+        }
         cx.notify();
     }
 }

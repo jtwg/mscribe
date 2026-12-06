@@ -2,9 +2,11 @@
 //! folder the user added.
 //!
 //! Folders are read where they are. Nothing is moved, copied or indexed into
-//! a vault. Sub-folders with no text files anywhere below them are left out,
-//! as are hidden folders and common build or dependency folders. Images,
-//! PDFs, apps and other binary files are never listed: mscribe is for text.
+//! a vault. Every sub-folder is listed, even one with no text files in it,
+//! so the tree matches the disk; common build or dependency folders are left
+//! out, and hidden ones (names starting with a dot) unless the user shows
+//! hidden files. Images, PDFs, apps and other binary files are never listed:
+//! mscribe is for text.
 
 use std::path::{Path, PathBuf};
 
@@ -95,6 +97,9 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "bash",
     "zsh",
     "fish",
+    "ksh",
+    "csh",
+    "tcsh",
     "ps1",
     "sql",
     "graphql",
@@ -148,10 +153,54 @@ const TEXT_NAMES: &[&str] = &[
     "Vagrantfile",
 ];
 
+/// Hidden files that are text by convention: shell start-up files and
+/// other settings ("dotfiles"). Their names have no extension.
+pub const TEXT_DOTFILES: &[&str] = &[
+    // Shells.
+    ".profile",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".bash_aliases",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".kshrc",
+    ".cshrc",
+    ".tcshrc",
+    ".login",
+    ".logout",
+    ".inputrc",
+    // Editors, version control and tools.
+    ".vimrc",
+    ".gvimrc",
+    ".exrc",
+    ".gitconfig",
+    ".gitignore",
+    ".gitattributes",
+    ".gitmodules",
+    ".editorconfig",
+    ".npmrc",
+    ".yarnrc",
+    ".nvmrc",
+    ".env",
+    ".envrc",
+    ".curlrc",
+    ".wgetrc",
+    ".screenrc",
+];
+
 /// Whether a file is listed in the sidebar: Markdown, or a known text type
 /// by its name. (Opening checks the contents too; see [`read_text`].)
 pub fn is_text_name(path: &Path) -> bool {
     if is_markdown(path) {
+        return true;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if TEXT_DOTFILES.contains(&name) {
         return true;
     }
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -226,15 +275,15 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".into())
 }
 
-/// Scan `root` for text files. Returns a folder node even when it holds
-/// none, so an empty folder still shows in the sidebar.
-pub fn scan(root: &Path) -> Node {
+/// Scan `root` for text files and folders. With `show_hidden`, hidden files
+/// and folders (names starting with a dot) are listed too.
+pub fn scan(root: &Path, show_hidden: bool) -> Node {
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
-    let children = scan_children(root, 0);
+    let children = scan_children(root, 0, show_hidden);
     Node { name, path: root.to_path_buf(), kind: NodeKind::Folder, children }
 }
 
-fn scan_children(dir: &Path, depth: usize) -> Vec<Node> {
+fn scan_children(dir: &Path, depth: usize, show_hidden: bool) -> Vec<Node> {
     if depth > MAX_DEPTH {
         return Vec::new();
     }
@@ -244,7 +293,7 @@ fn scan_children(dir: &Path, depth: usize) -> Vec<Node> {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        if name.starts_with('.') && !show_hidden {
             continue;
         }
         // symlink_metadata: never follow symlinked folders, which can loop.
@@ -253,10 +302,10 @@ fn scan_children(dir: &Path, depth: usize) -> Vec<Node> {
             if SKIP_DIRS.contains(&name.as_str()) || is_package(&path) {
                 continue;
             }
-            let children = scan_children(&path, depth + 1);
-            if !children.is_empty() {
-                folders.push(Node { name, path, kind: NodeKind::Folder, children });
-            }
+            // Listed even with no text files in it: left out, a folder looked
+            // like a missing one.
+            let children = scan_children(&path, depth + 1, show_hidden);
+            folders.push(Node { name, path, kind: NodeKind::Folder, children });
         } else if is_text_name(&path) {
             files.push(Node { name, path, kind: NodeKind::File, children: Vec::new() });
         }
@@ -281,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_markdown_and_prunes_empty_folders() {
+    fn finds_text_files_and_lists_every_folder() {
         let root = temp_tree("scan");
         fs::create_dir_all(root.join("docs/deep")).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
@@ -296,12 +345,22 @@ mod tests {
         fs::write(root.join(".git/HEAD.md"), "x").unwrap();
         fs::write(root.join("node_modules/pkg/README.md"), "x").unwrap();
 
-        let tree = scan(&root);
+        fs::write(root.join(".zshrc"), "export X=1").unwrap();
+
+        let tree = scan(&root, false);
         let names: Vec<_> = tree.children.iter().map(|n| n.name.as_str()).collect();
-        // Folders first. images (only a PNG), .git and node_modules are left out.
-        assert_eq!(names, ["docs", "src", "Notes.MARKDOWN", "README.md"]);
+        // Folders first. images is listed though it holds only a PNG; .git,
+        // .zshrc and node_modules are left out.
+        assert_eq!(names, ["docs", "images", "src", "Notes.MARKDOWN", "README.md"]);
         assert_eq!(tree.children[0].children[0].name, "deep");
+        assert!(tree.children[1].children.is_empty(), "the PNG isn't listed");
         assert_eq!(tree.file_count(), 4);
+
+        // Showing hidden files lists .git and .zshrc too (node_modules stays out).
+        let tree = scan(&root, true);
+        let names: Vec<_> = tree.children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, [".git", "docs", "images", "src", ".zshrc", "Notes.MARKDOWN", "README.md"]);
+        assert_eq!(tree.file_count(), 6);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -320,8 +379,10 @@ mod tests {
         fs::write(root.join("Sneaky/Contents/readme.md"), "x").unwrap();
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/a.md"), "x").unwrap();
-        let names: Vec<_> = scan(&root).children.iter().map(|n| n.name.clone()).collect();
-        assert_eq!(names, ["docs"]);
+        for show_hidden in [false, true] {
+            let names: Vec<_> = scan(&root, show_hidden).children.iter().map(|n| n.name.clone()).collect();
+            assert_eq!(names, ["docs"], "show hidden: {show_hidden}");
+        }
         assert!(is_package(&root.join("Evil.app")));
         assert!(is_package(&root.join("Sneaky")));
         assert!(!is_package(&root.join("docs")));
@@ -330,10 +391,24 @@ mod tests {
 
     #[test]
     fn text_files_and_binaries() {
-        for name in ["a.md", "b.json", "c.TOML", "LICENSE", "Makefile", "x.rs", "notes.txt"] {
+        for name in [
+            "a.md",
+            "b.json",
+            "c.TOML",
+            "LICENSE",
+            "Makefile",
+            "x.rs",
+            "notes.txt",
+            ".zshrc",
+            ".bash_profile",
+            ".cshrc",
+            ".gitignore",
+            "setup.csh",
+            "env.ksh",
+        ] {
             assert!(is_text_name(Path::new(name)), "{name}");
         }
-        for name in ["a.png", "b.pdf", "c.app", "d.zip", "LICENSE.bin", "noext"] {
+        for name in ["a.png", "b.pdf", "c.app", "d.zip", "LICENSE.bin", "noext", ".DS_Store", ".Trash"] {
             assert!(!is_text_name(Path::new(name)), "{name}");
         }
         let dir = temp_tree("read");
@@ -349,7 +424,7 @@ mod tests {
 
     #[test]
     fn missing_folder_scans_empty() {
-        let tree = scan(Path::new("/definitely/not/here"));
+        let tree = scan(Path::new("/definitely/not/here"), false);
         assert!(tree.children.is_empty());
         assert_eq!(tree.name, "here");
     }

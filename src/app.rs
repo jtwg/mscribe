@@ -46,6 +46,7 @@ actions!(
         Save,
         ImportTheme,
         ToggleSidebar,
+        ToggleHiddenFiles,
         ShowEdit,
         ShowSplit,
         ShowRead,
@@ -315,7 +316,10 @@ impl MainWindow {
     fn rescan(&mut self, ix: usize, cx: &mut Context<Self>) {
         let path = self.folders[ix].path.clone();
         let scan_path = path.clone();
-        let task = cx.background_executor().spawn(async move { (library::scan(&scan_path), !scan_path.is_dir()) });
+        let show_hidden = self.settings.show_hidden_files;
+        let task = cx
+            .background_executor()
+            .spawn(async move { (library::scan(&scan_path, show_hidden), !scan_path.is_dir()) });
         cx.spawn(async move |this, cx| {
             let (tree, missing) = task.await;
             this.update(cx, |this, cx| {
@@ -686,6 +690,20 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// Show or hide hidden files and folders (names starting with a dot) in
+    /// the sidebar, as Finder's ⇧⌘. does. Every window follows.
+    fn toggle_hidden_files(&mut self, _: &ToggleHiddenFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.show_hidden_files = !s.show_hidden_files, window, cx);
+        self.rescan_all(cx);
+    }
+
+    /// Scan every sidebar folder again.
+    pub(crate) fn rescan_all(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.folders.len() {
+            self.rescan(ix, cx);
+        }
+    }
+
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.settings.sidebar_visible = !self.settings.sidebar_visible;
         self.save_settings(cx);
@@ -750,6 +768,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::import_theme))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_hidden_files))
             .on_action(cx.listener(Self::find_in_files))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::split_right))
@@ -928,6 +947,12 @@ fn editor_language(path: &Path) -> &'static str {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match name {
         "Makefile" | "makefile" | "GNUmakefile" => return "make",
+        // Shell start-up files. csh's and tcsh's own syntax has no grammar in
+        // GPUI Kit; bash's colours their comments, strings and variables
+        // correctly and the rest close enough.
+        ".profile" | ".bashrc" | ".bash_profile" | ".bash_login" | ".bash_logout" | ".bash_aliases" | ".zshrc"
+        | ".zshenv" | ".zprofile" | ".zlogin" | ".zlogout" | ".kshrc" | ".cshrc" | ".tcshrc" | ".login" | ".logout"
+        | ".envrc" => return "bash",
         "CMakeLists.txt" => return "cmake",
         _ => {}
     }
@@ -941,7 +966,7 @@ fn editor_language(path: &Path) -> &'static str {
         Some("json" | "jsonc" | "json5") => "json",
         Some("yaml" | "yml") => "yaml",
         Some("toml") => "toml",
-        Some("sh" | "bash" | "zsh") => "bash",
+        Some("sh" | "bash" | "zsh" | "ksh" | "csh" | "tcsh") => "bash",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx") => "cpp",
         Some("cs") => "csharp",
@@ -990,6 +1015,12 @@ mod language_tests {
             ("vector.hpp", "cpp"),
             ("query.sql", "sql"),
             ("Makefile", "make"),
+            (".zshrc", "bash"),
+            (".bash_profile", "bash"),
+            (".cshrc", "bash"),
+            ("login.csh", "bash"),
+            ("env.ksh", "bash"),
+            (".gitignore", "text"),
             ("CMakeLists.txt", "cmake"),
             ("LICENSE", "text"),
             ("notes.txt", "text"),
