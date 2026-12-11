@@ -328,6 +328,14 @@ impl DocView {
         }
     }
 
+    /// Kill Neovim, as a crash would.
+    #[cfg(test)]
+    pub(super) fn kill_neovim_for_tests(&mut self, cx: &mut App) {
+        if let Some(s) = cx.global_mut::<NvimHost>().session.as_mut() {
+            s.kill();
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn vim_block_for_tests(&self) -> Vec<Range<usize>> {
         self.vim.block.clone()

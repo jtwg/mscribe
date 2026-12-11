@@ -379,6 +379,11 @@ impl Session {
         self.rpc.alive()
     }
 
+    #[cfg(test)]
+    pub fn kill(&mut self) {
+        self.rpc.kill();
+    }
+
     /// A new buffer holding `text`, for a document at `file` (named so
     /// Ctrl-G shows it; writes go to mscribe all the same).
     pub fn create_buffer(&mut self, text: &str, file: Option<&std::path::Path>) -> Result<i64, String> {

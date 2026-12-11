@@ -97,6 +97,13 @@ impl Rpc {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// Kill Neovim, as a crash would.
+    #[cfg(test)]
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     fn send(&mut self, msg: &Value) -> Result<(), String> {
         rmpv::encode::write_value(&mut self.stdin, msg).map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())

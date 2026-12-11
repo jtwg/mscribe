@@ -808,3 +808,37 @@ fn input_methods_type_into_vim(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// If Neovim stops (a crash), the next key starts it again, with the
+/// document as the editor has it; nothing typed before is lost.
+#[gpui_kit::test]
+fn vim_survives_neovim_stopping(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("nvimcrash");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        for key in ["j", "A", "!", "<Esc>"] {
+            d.vim_input(key, window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo!\n");
+        d.kill_neovim_for_tests(cx);
+        // The next key: a new Neovim, given the text and cursor.
+        assert!(d.vim_input("x", window, cx), "status: {:?}", d.vim_status().map(|s| s.text));
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\n", "x deleted the !");
+        assert_eq!(d.vim.mode, Mode::Normal);
+        d.vim_input("ggdd", window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "two\n");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
