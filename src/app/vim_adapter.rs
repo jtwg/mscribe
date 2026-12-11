@@ -578,8 +578,6 @@ impl DocView {
     /// Carry out a command from Vim (:w, :q…).
     pub(super) fn run_vim_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
-            Command::Undo(n) => self.vim_undo_redo(true, n, window, cx),
-            Command::Redo(n) => self.vim_undo_redo(false, n, window, cx),
             Command::Save => self.save(&Save, window, cx),
             // As in Vim, :q and friends close the one document (its tab,
             // as ⌘W does), never other tabs' changes.
@@ -591,7 +589,6 @@ impl DocView {
             }
             Command::FocusSide(side) => cx.emit(DocEvent::FocusSide(side)),
             Command::SplitRight => cx.emit(DocEvent::SplitRight),
-            Command::FileInfo => {}
         }
     }
 
@@ -658,9 +655,9 @@ impl DocView {
         let editor = self.editor.read(cx);
         let on = self.settings.vim_enabled;
         let want = (on && !self.vim.mode.is_typing() && self.vim.mode != Mode::CommandLine).then(|| {
-            let text = editor.value();
+            let text = editor.text();
             let c = if self.vim.mode.is_visual() { self.vim_head } else { editor.cursor() }.min(text.len());
-            let end = crate::vim::text::next(&text, c);
+            let end = c + text.char_at(c).map_or(0, char::len_utf8);
             // On an empty line, draw over the newline so the cursor shows.
             c..if end > c { end } else { (c + 1).min(text.len()).max(c) }
         });
@@ -765,8 +762,18 @@ pub(super) fn line_col(rope: &gpui_kit::component::input::Rope, offset: usize) -
 
 #[cfg(test)]
 mod line_col_tests {
-    use super::line_col;
+    use super::{line_col, offset_in};
     use gpui_kit::component::input::Rope;
+
+    #[test]
+    fn neovim_positions_become_offsets() {
+        let text = Rope::from("ab\ncafé\n");
+        assert_eq!(offset_in(&text, 1, 3), 6);
+        assert_eq!(offset_in(&text, 1, 4), 6, "inside é: back to its start");
+        assert_eq!(offset_in(&text, 1, 99), 8, "past the end: the line's end");
+        assert_eq!(offset_in(&text, 0, 0), 0);
+        assert_eq!(offset_in(&text, 2, 0), 9, "the empty line after the last line break");
+    }
 
     #[test]
     fn lines_and_character_columns() {

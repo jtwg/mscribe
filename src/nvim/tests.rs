@@ -139,17 +139,11 @@ fn writing_quitting_and_splitting_go_to_mscribe() {
 }
 
 #[test]
-fn text_and_offsets_convert() {
+fn text_and_lines_convert() {
     assert_eq!(to_lines("a\nb\n"), (vec!["a".to_string(), "b".to_string()], true));
     assert_eq!(to_lines("a\nb"), (vec!["a".to_string(), "b".to_string()], false));
     assert_eq!(to_lines(""), (vec![String::new()], false));
     assert_eq!(from_lines(&["a", "b"], true), "a\nb\n");
-    let text = "ab\ncafé\n";
-    assert_eq!(offset_of(text, 1, 3), 6);
-    assert_eq!(offset_of(text, 1, 4), 6, "inside é: back to its start");
-    assert_eq!(offset_of(text, 1, 99), 8, "past the end: the line's end");
-    assert_eq!(line_col_of(text, 6), (1, 3));
-    assert_eq!(line_end(text, 0), 2);
 }
 
 /// Neovim's window is the editor's view: `H`, `L`, Ctrl-E, `zz` and

@@ -807,39 +807,5 @@ pub fn from_lines(lines: &[&str], eol: bool) -> String {
     text
 }
 
-/// The byte offset in `text` of `line` (from 0), byte `col`, kept inside
-/// the line and on a character boundary.
-pub fn offset_of(text: &str, line: usize, col: usize) -> usize {
-    let start = line_start(text, line);
-    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-    let mut at = (start + col).min(end);
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
-}
-
-/// (line from 0, byte column) of `offset`.
-pub fn line_col_of(text: &str, offset: usize) -> (usize, usize) {
-    let offset = offset.min(text.len());
-    let before = &text[..offset];
-    let line = before.matches('\n').count();
-    let start = before.rfind('\n').map_or(0, |i| i + 1);
-    (line, offset - start)
-}
-
-fn line_start(text: &str, line: usize) -> usize {
-    if line == 0 {
-        return 0;
-    }
-    text.match_indices('\n').nth(line - 1).map_or(text.len(), |(i, _)| i + 1)
-}
-
-/// The end of `line`'s text (before its newline).
-pub fn line_end(text: &str, line: usize) -> usize {
-    let start = line_start(text, line);
-    text[start..].find('\n').map_or(text.len(), |i| start + i)
-}
-
 #[cfg(test)]
 mod tests;
