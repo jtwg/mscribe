@@ -536,6 +536,29 @@ impl Session {
         Ok(())
     }
 
+    /// Start Visual mode in buffer `buf` from `anchor` to `head` (line from
+    /// 0, byte column; both selected): a selection made with the mouse.
+    /// Whatever Neovim was in the middle of ends first.
+    pub fn select(&mut self, buf: i64, anchor: (usize, usize), head: (usize, usize)) -> Result<(), String> {
+        if self.blocking || self.mode != Mode::Normal {
+            self.rpc.call("nvim_input", vec!["<C-\\><C-n>".into()])?;
+            self.settle();
+            self.screen = Screen::default();
+            self.mode = Mode::Normal;
+            self.blocking = false;
+        }
+        self.current = Some(buf);
+        let put = "local b, line, col = ...
+                   mscribe_show(b)
+                   pcall(vim.api.nvim_win_set_cursor, 0, { line, col })";
+        self.rpc.lua(put, vec![buffer(buf), (anchor.0 as u64 + 1).into(), (anchor.1 as u64).into()])?;
+        self.rpc.call("nvim_input", vec!["v".into()])?;
+        self.settle();
+        self.rpc.lua(put, vec![buffer(buf), (head.0 as u64 + 1).into(), (head.1 as u64).into()])?;
+        self.mode = Mode::Visual;
+        Ok(())
+    }
+
     /// Type `keys` (Neovim's notation: `<Esc>`, `<C-v>`, `<lt>`) into
     /// buffer `buf`, then read back what changed. `tick` is the changedtick
     /// last seen; the text comes back only if it moved on.

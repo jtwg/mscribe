@@ -84,6 +84,11 @@ pub(super) struct VimDoc {
     /// The view both sides last agreed on: the line at the top (from 0) and
     /// how many lines are shown.
     view: Option<(usize, usize)>,
+    /// The editor's selection as Vim last left it; a different one, not
+    /// empty, was made with the mouse, and is Visual mode's from the next key.
+    selection: Option<Range<usize>>,
+    /// Whether there's such a selection (it shows as VISUAL).
+    mouse_selection: bool,
     /// The command line, message and pending keys after this document's
     /// last key.
     pub screen: Screen,
@@ -373,6 +378,17 @@ impl DocView {
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         let use_clipboard = self.settings.vim_clipboard;
         let remember = self.settings.remember_vim_history;
+        // A selection made with the mouse: (anchor, head), both selected.
+        let mouse_selection = self.vim.mouse_selection.then(|| {
+            let e = self.editor.read(cx);
+            let (range, reversed) = (e.selected_range(), e.is_selection_reversed());
+            let point = |offset: usize| {
+                let p = text.offset_to_point(offset);
+                (p.row, p.column)
+            };
+            let last = text.floor_char_boundary(range.end.saturating_sub(1)).max(range.start);
+            if reversed { (point(last), point(range.start)) } else { (point(range.start), point(last)) }
+        });
         let doc = &mut self.vim;
         let result = cx.default_global::<NvimHost>().session(remember).and_then(|s| {
             // This document's buffer, made (again, if Neovim restarted).
@@ -406,6 +422,10 @@ impl DocView {
                 if new_view.is_some() {
                     doc.view = new_view;
                 }
+            }
+            if let Some((anchor, head)) = mouse_selection {
+                s.select(buf, anchor, head)?;
+                doc.mouse_selection = false;
             }
             s.use_clipboard(use_clipboard)?;
             if let Some(text) = &clipboard {
@@ -533,6 +553,8 @@ impl DocView {
             if scrolled {
                 self.vim_scroll_to(state.top, 4, window, cx);
             }
+            self.vim.selection = Some(self.editor.read(cx).selected_range());
+            self.vim.mouse_selection = false;
         }
         self.apply_vim_mode(cx);
         cx.notify();
@@ -694,6 +716,17 @@ impl DocView {
     /// Draw (or clear) the block cursor where the editor's cursor is, and
     /// Visual block's ranges.
     pub(super) fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
+        // A selection Vim didn't make (dragged with the mouse): Visual mode.
+        let selected = self.editor.read(cx).selected_range();
+        let mouse_selection = self.settings.vim_enabled
+            && !selected.is_empty()
+            && self.vim.selection.as_ref() != Some(&selected)
+            && !self.vim.pending
+            && (self.vim.mode == Mode::Normal || self.vim.mode.is_visual());
+        if mouse_selection != self.vim.mouse_selection {
+            self.vim.mouse_selection = mouse_selection;
+            cx.notify();
+        }
         let editor = self.editor.read(cx);
         let on = self.settings.vim_enabled;
         let want = (on && !self.vim.mode.is_typing() && self.vim.mode != Mode::CommandLine).then(|| {
@@ -753,7 +786,13 @@ impl DocView {
         }
         // In the Read view, the reading keys.
         let reading = self.preview_shown() && self.settings.layout == Layout::Read;
-        let mode = if reading { "READ".into() } else { self.vim.mode.label().into() };
+        let mode = if reading {
+            "READ".into()
+        } else if self.vim.mouse_selection {
+            Mode::Visual.label().into()
+        } else {
+            self.vim.mode.label().into()
+        };
         if let Some((before, after)) = self.vim.command_line_parts() {
             return Some(VimStatus { mode, text: before.into(), command_line_after: Some(after.into()) });
         }

@@ -718,3 +718,44 @@ fn vim_large_document_timing(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A selection made with the mouse is Visual mode's: it shows as VISUAL,
+/// and the next key acts on it.
+#[gpui_kit::test]
+fn a_mouse_selection_is_visual_mode(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("mousesel");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one two three\nfour\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("<Esc>", window, cx);
+        // "two " dragged over.
+        d.editor.update(cx, |e, cx| e.set_selected_range(4..8, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.vim_status().unwrap().mode.as_ref(), "VISUAL");
+        d.vim_input("d", window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one three\nfour\n");
+        assert_eq!(d.vim.mode, Mode::Normal);
+        assert_eq!(d.vim_status().unwrap().mode.as_ref(), "NORMAL");
+        // Dragged backwards, from "four" to the end of the line above.
+        d.editor.update(cx, |e, cx| e.set_selected_range_with_direction(8..14, true, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        d.vim_input("y", window, cx);
+        assert_eq!(d.editor.read(cx).cursor(), 8, "y leaves the cursor at the start");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
