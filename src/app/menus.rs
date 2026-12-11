@@ -127,7 +127,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
-            MenuItem::action("Add Folder…", AddFolder),
+            MenuItem::action("Open Folder…", AddFolder),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
@@ -232,13 +232,7 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &ShowHelp, cx| cx.open_url(&format!("{REPO}#readme")));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues")));
     cx.on_action(|_: &About, cx| {
-        let detail = format!(
-            "Version {}\nA Markdown reader and editor for macOS.\n\nCopyright 2026 Joshua Sibelman.\nSource available under FSL-1.1-MIT.",
-            env!("CARGO_PKG_VERSION")
-        );
-        with_front_window(cx, move |window, cx| {
-            let _ = window.prompt(PromptLevel::Info, "mscribe", Some(&detail), &["OK"], cx);
-        });
+        crate::about_window::AboutWindow::open(cx);
     });
     cx.on_action(|_: &Minimize, cx| with_front_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_front_window(cx, |window, _| window.zoom_window()));

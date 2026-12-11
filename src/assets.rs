@@ -52,6 +52,7 @@ mod tests {
     fn icons_load() {
         for icon in [
             IconName::Files,
+            IconName::FileText,
             IconName::Columns2,
             IconName::SquarePen,
             IconName::BookOpen,

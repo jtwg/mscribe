@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Selectable as _, h_flex};
+use gpui_kit::base::{Disableable as _, Selectable as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -187,6 +187,20 @@ impl MainWindow {
         self.all_docs().any(|d| d.read(cx).dirty)
     }
 
+    /// A document with unsaved changes not yet asked about ("Don't Save"
+    /// not chosen for it in what's under way).
+    pub(super) fn unasked(&self, cx: &App) -> Option<Entity<DocView>> {
+        self.all_docs().find(|d| d.read(cx).dirty && !d.read(cx).discard_chosen).cloned()
+    }
+
+    /// Start asking afresh: "Don't Save" answers from a quit, reset or
+    /// close that was cancelled no longer count.
+    pub(super) fn forget_discard_choices(&self, cx: &mut App) {
+        for doc in self.all_docs().cloned().collect::<Vec<_>>() {
+            doc.update(cx, |d, _| d.discard_chosen = false);
+        }
+    }
+
     /// The tab showing `path`: in the focused group first, then any group.
     pub(super) fn tab_with_file(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
         let in_group = |g: usize| {
@@ -327,15 +341,22 @@ impl MainWindow {
 
     /// Drop a document's tab without asking. An empty group goes away. The
     /// window's last tab stays, emptied back to the start screen; closing
-    /// it when it's already empty closes the window.
+    /// it when it's already empty (or untitled, its text not to be saved)
+    /// closes the window.
     pub(super) fn remove_doc(&mut self, doc: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some((g, t)) = self.position_of(doc) else { return };
         if self.groups.len() == 1 && self.groups[0].tabs.len() == 1 {
             let last = self.groups[0].tabs[0].clone();
-            if last.read(cx).is_blank() {
+            let d = last.read(cx);
+            if d.is_blank() || d.file.is_none() && d.discard_chosen {
                 window.remove_window();
             } else {
-                last.update(cx, |d, cx| d.clear_document(window, cx));
+                // The focus leaves the editor, now off screen, for the start
+                // screen: its buttons send their commands from there.
+                last.update(cx, |d, cx| {
+                    d.clear_document(window, cx);
+                    d.focus(window, cx);
+                });
                 self.update_title(window, cx);
                 self.refresh_menus(cx);
                 self.refresh_watches(cx);
@@ -497,10 +518,15 @@ impl MainWindow {
     }
 
     /// Ask about unsaved changes in every document, one after another, then
-    /// `then`.
+    /// `then`; Cancel stops.
     pub(super) fn confirm_discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>, then: WindowThen) {
-        let dirty = self.all_docs().find(|d| d.read(cx).dirty).cloned();
-        let Some(doc) = dirty else {
+        self.forget_discard_choices(cx);
+        self.confirm_discard_rest(window, cx, then);
+    }
+
+    /// As `confirm_discard_all`, for the documents not asked about yet.
+    pub(super) fn confirm_discard_rest(&mut self, window: &mut Window, cx: &mut Context<Self>, then: WindowThen) {
+        let Some(doc) = self.unasked(cx) else {
             then(self, window, cx);
             return;
         };
@@ -510,7 +536,7 @@ impl MainWindow {
         let main = cx.entity().downgrade();
         doc.update(cx, |d, cx| {
             d.confirm_discard(window, cx, move |_, window, cx| {
-                then_in_window(main, window, cx, move |this, window, cx| this.confirm_discard_all(window, cx, then));
+                then_in_window(main, window, cx, move |this, window, cx| this.confirm_discard_rest(window, cx, then));
             })
         });
     }
@@ -614,22 +640,27 @@ impl MainWindow {
     }
 
     /// The view controls for group `g`'s document: Edit / Split / Read and,
-    /// in Read, the reading width, as compact icons.
+    /// in Read, the reading width, as compact icons. Other text (and an
+    /// empty document) has no preview: the buttons stay, disabled, so the
+    /// bar doesn't change shape between tabs.
     fn render_view_controls(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let doc = self.groups[g].tabs[self.groups[g].active].read(cx);
-        if doc.plain_text || doc.is_blank() {
-            return div().into_any_element();
-        }
+        let markdown = !doc.plain_text && !doc.is_blank();
         let (layout, width) = (doc.settings.layout, doc.settings.width);
         let id = |name: &str| SharedString::from(format!("{name}-{g}"));
         let view_button = |name: &str, icon: IconName, tip: &'static str, this_layout: Layout| {
-            Button::new(id(name)).icon(icon).xsmall().ghost().selected(layout == this_layout).tooltip(tip).on_click(
-                cx.listener(move |this, _, window, cx| {
+            Button::new(id(name))
+                .icon(icon)
+                .xsmall()
+                .ghost()
+                .disabled(!markdown)
+                .selected(markdown && layout == this_layout)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus_group(g, window, cx);
                     let doc = this.doc().clone();
                     doc.update(cx, |d, cx| d.set_layout(this_layout, cx));
-                }),
-            )
+                }))
         };
         let width_button = |name: &str, icon: IconName, tip: &'static str, this_width: ReadingWidth| {
             Button::new(id(name)).icon(icon).xsmall().ghost().selected(width == this_width).tooltip(tip).on_click(
@@ -644,7 +675,7 @@ impl MainWindow {
             .flex_none()
             .gap_0p5()
             .px_1()
-            .when(layout == Layout::Read, |d| {
+            .when(markdown && layout == Layout::Read, |d| {
                 d.child(width_button(
                     "width-readable",
                     IconName::FoldHorizontal,

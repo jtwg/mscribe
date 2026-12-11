@@ -63,6 +63,8 @@ say "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "target/release/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
+# The About window's font is built in; its license goes with it.
+cp assets/fonts/OFL.txt "$APP/Contents/Resources/YoungSerif-OFL.txt"
 
 # ---- Icon ----------------------------------------------------------------
 # Put a 1024x1024 PNG at assets/icon/mscribe.png (or a ready-made

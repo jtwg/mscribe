@@ -230,6 +230,56 @@ pub fn is_text_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| TEXT_NAMES.contains(&n))
 }
 
+/// A file with no extension is listed if it's empty or its first
+/// kilobyte has no NUL bytes and is UTF-8 (a script called `deploy`, a new
+/// `Untitled`). Programs and other binaries have NULs early on. Reads the
+/// file, so only from the background scan, and only a regular file already
+/// on this Mac: a cloud file that isn't downloaded is skipped (reading it
+/// would download it), and the file is opened without following a symlink
+/// and without waiting, so one swapped for a symlink or a named pipe after
+/// it was looked at can't hang the scan or reach a device.
+pub fn looks_like_text(path: &Path) -> bool {
+    use std::io::Read as _;
+    use std::os::macos::fs::MetadataExt as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.is_file() || meta.st_flags() & SF_DATALESS != 0 {
+        return false;
+    }
+    // Through the folder's real path (its own symlinks, such as /tmp,
+    // resolved now), then following no symlink anywhere on the way: a
+    // folder swapped for a symlink after this makes the open fail.
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    let Ok(dir) = std::fs::canonicalize(dir) else { return false };
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOFOLLOW_ANY).open(dir.join(name));
+    let Ok(file) = opened else { return false };
+    // What was opened, not what was looked at before.
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.st_flags() & SF_DATALESS == 0) {
+        return false;
+    }
+    let mut head = Vec::with_capacity(1024);
+    if file.take(1024).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if head.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(&head) {
+        Ok(_) => true,
+        // Cut off in the middle of a character at the end is still text.
+        Err(e) => e.error_len().is_none(),
+    }
+}
+
+/// macOS `open(2)` flags (`<sys/fcntl.h>`): don't wait (a named pipe with no
+/// writer), and follow no symlink in any part of the path (macOS 11 and
+/// later).
+const O_NONBLOCK: i32 = 0x0004;
+const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
+/// `st_flags` (`<sys/stat.h>`): the file's contents are in the cloud, not
+/// on this Mac.
+const SF_DATALESS: u32 = 0x4000_0000;
+
 /// Folder extensions macOS treats as packages: apps, installers, plug-ins
 /// and the like. They look like folders but open as a single item, and
 /// opening one can launch or install something.
@@ -345,7 +395,7 @@ fn read_level(dir: &Path, show_hidden: bool, cancel: &AtomicBool) -> Vec<Node> {
             // Listed even with no text files in it: left out, a folder looked
             // like a missing one.
             folders.push(Node { name, path, kind: NodeKind::Folder, children: Vec::new(), loaded: false });
-        } else if is_text_name(&path) {
+        } else if is_text_name(&path) || (meta.is_file() && path.extension().is_none() && looks_like_text(&path)) {
             files.push(Node { name, path, kind: NodeKind::File, children: Vec::new(), loaded: false });
         }
     }
@@ -395,6 +445,43 @@ mod tests {
 
     fn names(node: &Node) -> Vec<&str> {
         node.children.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    #[test]
+    fn files_with_no_extension_are_listed_when_they_are_text() {
+        let root = temp_tree("extensionless");
+        fs::write(root.join("Untitled"), "").unwrap();
+        fs::write(root.join("deploy"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::write(root.join("program"), b"\xcf\xfa\xed\xfe\x07\x00\x00\x01").unwrap();
+        fs::write(root.join("latin1"), b"caf\xe9 au lait").unwrap();
+        // UTF-8 cut off mid-character at the 1 KB mark is still text.
+        let mut long = "a".repeat(1023).into_bytes();
+        long.extend("é".as_bytes());
+        fs::write(root.join("long"), long).unwrap();
+        let tree = scan(&root, false, &HashSet::new(), &no_cancel());
+        assert_eq!(names(&tree), ["deploy", "long", "Untitled"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Security review: a named pipe or a symlink, swapped in after the
+    /// scan looked, is neither waited on nor followed.
+    #[test]
+    fn pipes_and_symlinks_are_not_read() {
+        let root = temp_tree("pipes");
+        fs::write(root.join("deploy"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(root.join("deploy"), root.join("link")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(root.join("pipe")).status().unwrap();
+        assert!(made.success());
+        assert!(looks_like_text(&root.join("deploy")));
+        assert!(!looks_like_text(&root.join("link")), "a symlink isn't followed");
+        assert!(!looks_like_text(&root.join("pipe")), "a pipe returns at once, unread");
+        // The temporary folder is itself under a symlink (/var → /private/var):
+        // the folder's own symlinks are fine, but not one in the file's place.
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::write(root.join("real/notes"), "text").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
+        assert!(looks_like_text(&root.join("real/notes")));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

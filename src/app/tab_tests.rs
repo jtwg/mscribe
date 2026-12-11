@@ -548,9 +548,93 @@ fn closing_the_last_tab_empties_it(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| cx.windows().contains(&handle)), "the window stays");
     assert_eq!(tab_counts(&view, cx), vec![1]);
     assert!(front(&view, cx).read_with(cx, |d, _| d.is_blank()), "on an empty document");
+    let doc_focus = front(&view, cx).read_with(cx, |d, cx| d.focus_handle(cx));
+    assert!(cx.update(|window, _| doc_focus.is_focused(window)), "focused, so the start screen's buttons work");
 
     front(&view, cx).update_in(cx, |d, window, cx| d.request_close(window, cx));
     let open = cx.cx.update(|cx| cx.windows().contains(&handle));
     assert!(!open, "closing the empty tab closes the window");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A document's kind follows its name: renamed from .md to .c it loses the
+/// preview; an untitled document (plain text) saved as .md gets it.
+#[gpui_kit::test]
+fn a_documents_kind_follows_its_name(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let dir = temp_dir("kind");
+    let notes = dir.join("notes.md");
+    std::fs::write(&notes, "int main;").unwrap();
+    view.update_in(cx, |this, window, cx| this.open_path(notes.clone(), window, cx));
+    let doc = front(&view, cx);
+    assert!(doc.read_with(cx, |d, _| !d.plain_text), "notes.md is Markdown");
+    let renamed = dir.join("notes.c");
+    std::fs::rename(&notes, &renamed).unwrap();
+    let (from, to) = (notes.clone(), renamed.clone());
+    view.update_in(cx, move |this, window, cx| this.path_moved(&from, &to, window, cx));
+    assert!(doc.read_with(cx, |d, _| d.plain_text), "notes.c has no preview");
+
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    type_unsaved(&view, "int x;", cx);
+    let draft = front(&view, cx);
+    assert!(draft.read_with(cx, |d, _| d.plain_text), "an untitled document is plain text");
+    let target = dir.join("draft.md");
+    draft.update_in(cx, move |d, window, cx| d.finish_save_as(target, window, cx, |_, _, _| {}));
+    assert!(draft.read_with(cx, |d, _| !d.plain_text), "saved as draft.md it's Markdown");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The Open panel takes files and folders: the first file opens here, the
+/// others in tabs of their own.
+#[gpui_kit::test]
+fn open_takes_several_files(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let dir = temp_dir("open-chosen");
+    let (a, b) = (dir.join("a.md"), dir.join("b.txt"));
+    std::fs::write(&a, "a").unwrap();
+    std::fs::write(&b, "b").unwrap();
+    let chosen = vec![a.clone(), b.clone()];
+    view.update_in(cx, move |this, window, cx| this.open_chosen(chosen, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![2], "the blank tab took the first file");
+    let files: Vec<_> =
+        view.read_with(cx, |this, cx| this.groups[0].tabs.iter().map(|d| d.read(cx).file.clone()).collect());
+    assert_eq!(files, vec![Some(a), Some(b)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Security review: "Don't Save" in a quit or reset that's then cancelled
+/// leaves the changes unsaved and asked about next time, not marked saved.
+#[gpui_kit::test]
+fn dont_save_in_a_cancelled_quit_keeps_the_changes_unsaved(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "work in progress", cx);
+    let doc = front(&view, cx);
+    // As "Don't Save" leaves it, partway through.
+    doc.update(cx, |d, _| d.discard_chosen = true);
+    view.read_with(cx, |this, cx| {
+        assert!(this.any_dirty(cx), "still unsaved");
+        assert!(this.unasked(cx).is_none(), "not asked about again in the same quit");
+    });
+    // Cancelled; the next quit, reset or close starts afresh.
+    view.update(cx, |this, cx| this.forget_discard_choices(cx));
+    view.read_with(cx, |this, cx| assert_eq!(this.unasked(cx), Some(doc.clone())));
+    // An edit after "Don't Save" is asked about too.
+    doc.update(cx, |d, _| d.discard_chosen = true);
+    type_unsaved(&view, "more work", cx);
+    view.read_with(cx, |this, cx| assert_eq!(this.unasked(cx), Some(doc.clone())));
+}
+
+/// ⌘W on the only tab, an untitled document with "Don't Save" chosen,
+/// closes the window, as it did before "Don't Save" stopped marking it saved.
+#[gpui_kit::test]
+fn dont_save_on_an_untitled_last_tab_closes_the_window(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "scratch", cx);
+    let doc = front(&view, cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    doc.update(cx, |d, _| d.discard_chosen = true);
+    let id = doc.entity_id();
+    view.update_in(cx, move |this, window, cx| this.remove_doc(id, window, cx));
+    let open = cx.cx.update(|cx| cx.windows().contains(&handle));
+    assert!(!open, "the window closes");
 }

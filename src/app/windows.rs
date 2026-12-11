@@ -90,20 +90,71 @@ fn open_window_at(
 
 /// Quit, asking about unsaved changes window by window; Cancel stops.
 pub fn quit_all(cx: &mut App) {
-    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).any_dirty(cx)));
+    forget_discard_choices(cx);
+    ask_then(cx, |cx| cx.quit());
+}
+
+/// Every window's "Don't Save" answers from something cancelled are
+/// forgotten, so they're asked about again.
+fn forget_discard_choices(cx: &mut App) {
+    for (_, view) in all(cx) {
+        if let Some(view) = view.upgrade() {
+            view.update(cx, |this, cx| this.forget_discard_choices(cx));
+        }
+    }
+}
+
+/// Ask about the unsaved changes not yet asked about, window by window,
+/// then `done`; Cancel stops.
+fn ask_then(cx: &mut App, done: fn(&mut App)) {
+    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).unasked(cx).is_some()));
     let Some((handle, view)) = next else {
-        cx.quit();
+        done(cx);
         return;
     };
     handle
         .update(cx, |_, window, cx| {
             window.activate_window();
             view.update(cx, |this, cx| {
-                this.confirm_discard_all(window, cx, Box::new(|_, _, cx| cx.defer(quit_all)));
+                this.confirm_discard_rest(window, cx, Box::new(move |_, _, cx| cx.defer(move |cx| ask_then(cx, done))));
             })
             .ok();
         })
         .ok();
+}
+
+/// Settings › Reset mscribe…: every setting back to its default. After
+/// asking about unsaved changes (Cancel stops), every window closes (tables
+/// popped out and About too),
+/// the settings, open windows, sidebar folders (and access to them) and Vim
+/// history are forgotten, and one new window opens. Imported themes stay.
+pub fn reset_all(cx: &mut App) {
+    forget_discard_choices(cx);
+    ask_then(cx, reset_now);
+}
+
+fn reset_now(cx: &mut App) {
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    cx.set_global(MainWindows::default());
+    let mut failed = crate::settings::forget_saved_state();
+    failed.extend(crate::access::forget_all(cx));
+    let Some((handle, _)) = open_window(None, false, cx) else { return };
+    // Anything left behind would come back next time: say so.
+    if !failed.is_empty() {
+        let detail = failed.join("\n");
+        let _ = handle.update(cx, |_, window, cx| {
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                "mscribe couldn\u{2019}t reset everything",
+                Some(&detail),
+                &["OK"],
+                cx,
+            );
+            cx.background_spawn(answer).detach();
+        });
+    }
 }
 
 /// Save every open window, front first (as mscribe quits).

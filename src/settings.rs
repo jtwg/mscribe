@@ -81,6 +81,10 @@ pub struct Settings {
     pub sync_scrolling: bool,
     pub wrap_lines: bool,
     pub settings_pane: SettingsPane,
+    /// The sidebar folders (and folders in them) that were open, so they
+    /// open again next time; `None` until first saved, when every sidebar
+    /// folder starts open.
+    pub open_folders: Option<Vec<PathBuf>>,
 }
 
 impl Default for Settings {
@@ -106,6 +110,7 @@ impl Default for Settings {
             sync_scrolling: true,
             wrap_lines: true,
             settings_pane: SettingsPane::Text,
+            open_folders: None,
         }
     }
 }
@@ -118,6 +123,21 @@ pub fn app_dir() -> PathBuf {
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
     home.join("Library/Application Support/mscribe")
+}
+
+/// What Reset mscribe… forgets, in `app_dir()`: the settings, the windows
+/// to reopen and the Vim history. (Folder access is `access::forget_all`;
+/// imported themes, in `themes/`, stay.)
+const SAVED_STATE: [&str; 3] = ["settings.json", "session.json", "vim_history.json"];
+
+/// Delete the saved settings, windows and Vim history, so mscribe starts
+/// on its defaults. Returns what couldn't be deleted, with why.
+pub fn forget_saved_state() -> Vec<String> {
+    forget_saved_state_in(&app_dir())
+}
+
+fn forget_saved_state_in(dir: &std::path::Path) -> Vec<String> {
+    SAVED_STATE.iter().filter_map(|name| crate::fsutil::remove_if_present(&dir.join(name)).err()).collect()
 }
 
 impl Settings {
@@ -151,6 +171,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_folders_are_remembered_and_old_settings_open_every_folder() {
+        let old: Settings = serde_json::from_str(r#"{"folders": ["/tmp/notes"]}"#).unwrap();
+        assert_eq!(old.open_folders, None, "settings from before open folders were kept");
+        let s = Settings { open_folders: Some(vec![PathBuf::from("/tmp/notes/drafts")]), ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.open_folders, s.open_folders);
+    }
+
+    #[test]
     fn round_trips_through_json() {
         let mut s = Settings::default();
         s.folders.push(PathBuf::from("/tmp/notes"));
@@ -161,6 +190,23 @@ mod tests {
         assert_eq!(back.folders, s.folders);
         assert_eq!(back.theme, s.theme);
         assert_eq!(back.layout, Layout::Read);
+    }
+
+    #[test]
+    fn reset_forgets_settings_windows_and_history_but_keeps_themes() {
+        let dir = std::env::temp_dir().join(format!("mscribe-reset-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        for name in SAVED_STATE {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        std::fs::write(dir.join("themes/gruvbox.terminal"), "theme").unwrap();
+        assert!(forget_saved_state_in(&dir).is_empty());
+        assert!(forget_saved_state_in(&dir).is_empty(), "already gone is fine");
+        for name in SAVED_STATE {
+            assert!(!dir.join(name).exists(), "{name} should be gone");
+        }
+        assert!(dir.join("themes/gruvbox.terminal").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use menus::{
     ActualSize, Bigger, CloseWindow, DuplicateDocument, MoveDocument, RenameDocument, ShowDocumentInFinder, Smaller,
 };
 pub use menus::{key_bindings, register_app_actions};
-pub use windows::{front as front_window, open_window, restore_session, save_session};
+pub use windows::{front as front_window, open_window, reset_all, restore_session, save_session};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -149,7 +149,11 @@ impl MainWindow {
             }
         }));
 
-        let expanded = settings.folders.iter().cloned().collect();
+        // The folders open last time, else every sidebar folder.
+        let expanded = match &settings.open_folders {
+            Some(open) => kept_open_folders(open, &settings.folders).into_iter().collect(),
+            None => settings.folders.iter().cloned().collect(),
+        };
         let folders = settings.folders.iter().map(|p| Folder::new(p.clone())).collect();
         let mut this = Self {
             settings,
@@ -215,7 +219,7 @@ impl MainWindow {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("Add Folder".into()),
+            prompt: Some("Open Folder".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
@@ -367,19 +371,35 @@ impl MainWindow {
 
     // ---- Files -----------------------------------------------------------
 
+    /// File › Open… (⌘O): files and folders. Folders join the sidebar;
+    /// the first file opens here, any others in tabs of their own.
     fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
-            multiple: false,
+            directories: true,
+            multiple: true,
             prompt: Some("Open".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = rx.await else { return };
-            let Some(path) = paths.pop() else { return };
-            this.update_in(cx, |this, window, cx| this.open_path(path, window, cx)).ok();
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| this.open_chosen(paths, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// Open what was chosen in the Open panel.
+    pub(super) fn open_chosen(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+        if !folders.is_empty() {
+            self.add_folder_paths(folders, cx);
+        }
+        for (ix, file) in files.into_iter().enumerate() {
+            if ix == 0 {
+                self.open_path(file, window, cx);
+            } else {
+                self.open_in_new_tab(file, window, cx);
+            }
+        }
     }
 
     // ---- Changes on disk -------------------------------------------------
@@ -438,16 +458,17 @@ impl MainWindow {
 
     fn on_disk_change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         // Sidebar: rescan folders where Markdown files or folders changed.
-        let relevant = |p: &PathBuf| library::is_text_name(p) || p.is_dir() || !p.exists();
-        for ix in 0..self.folders.len() {
-            let root = self.folders[ix].path.clone();
-            let hit = match &change {
+        let (show_hidden, expanded) = (self.settings.show_hidden_files, &self.expanded);
+        let relevant = |p: &PathBuf, root: &Path| sidebar_shows_change(p, root, show_hidden, expanded);
+        let rescan: Vec<usize> = (self.folders.iter().enumerate())
+            .filter(|(_, f)| match &change {
                 Change::Everything => true,
-                Change::Paths(paths) => paths.iter().any(|p| p.starts_with(&root) && relevant(p)),
-            };
-            if hit {
-                self.rescan(ix, cx);
-            }
+                Change::Paths(paths) => paths.iter().any(|p| p.starts_with(&f.path) && relevant(p, &f.path)),
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        for ix in rescan {
+            self.rescan(ix, cx);
         }
 
         // Every open document checks its own file.
@@ -672,12 +693,21 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Save the settings and pass them to the other windows.
+    /// Save the settings and pass them to the other windows. The sidebar's
+    /// open folders go with them, to open again next time.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.open_folders = Some(self.open_folders());
         if let Err(err) = self.settings.save() {
             self.status = Some(Status::error(format!("Couldn't save settings: {err:#}")));
         }
         self.broadcast_settings(cx);
+    }
+
+    /// The open folders inside sidebar folders, to save (see
+    /// `kept_open_folders`).
+    fn open_folders(&self) -> Vec<PathBuf> {
+        let roots: Vec<PathBuf> = self.folders.iter().map(|f| f.path.clone()).collect();
+        kept_open_folders(self.expanded.iter(), &roots)
     }
 
     // ---- Rendering -------------------------------------------------------
@@ -1014,11 +1044,120 @@ fn editor_language(path: &Path) -> &'static str {
     }
 }
 
+/// The most sidebar folders remembered as open.
+const MAX_OPEN_FOLDERS: usize = 2000;
+
+/// The open folders worth keeping, as saved and as loaded: inside a sidebar
+/// folder, by a plain path (no `..`, which `starts_with` would let out of
+/// it), sorted, at most `MAX_OPEN_FOLDERS` (a damaged settings file can't
+/// ask for more).
+fn kept_open_folders<'a>(open: impl IntoIterator<Item = &'a PathBuf>, roots: &[PathBuf]) -> Vec<PathBuf> {
+    use std::path::Component;
+    let mut kept: Vec<PathBuf> = open
+        .into_iter()
+        .filter(|p| p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))))
+        .filter(|p| roots.iter().any(|r| p.starts_with(r)))
+        .cloned()
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept.truncate(MAX_OPEN_FOLDERS);
+    kept
+}
+
+/// The editor's colouring for a file: by its name, else (a script with no
+/// telling name) by the program its `#!` line runs.
+fn file_language(path: &Path, text: &str) -> &'static str {
+    match editor_language(path) {
+        "text" => shebang_language(text).unwrap_or("text"),
+        language => language,
+    }
+}
+
+/// The language of a script from its first line, `#!/bin/sh` or
+/// `#!/usr/bin/env python3` say.
+fn shebang_language(text: &str) -> Option<&'static str> {
+    let line = text.lines().next()?.strip_prefix("#!")?;
+    let mut words = line.split_whitespace();
+    let mut program = words.next()?.rsplit('/').next()?;
+    // `env` runs the next word that isn't an option or a setting.
+    if program == "env" {
+        program = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+    }
+    // python3.12 → python, perl5 → perl.
+    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    Some(match name {
+        "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" | "csh" | "tcsh" => "bash",
+        "python" | "pypy" => "python",
+        "node" | "nodejs" | "deno" | "bun" => "javascript",
+        "ruby" => "ruby",
+        "php" => "php",
+        "lua" | "luajit" => "lua",
+        "make" | "gmake" => "make",
+        _ => return None,
+    })
+}
+
+/// Whether a change at `path`, under the sidebar folder `root`, can change
+/// what the sidebar shows, so the folder is rescanned. Files with no
+/// extension may be text (checked by the rescan), when the sidebar would
+/// show them: in the folder itself or an open one. Hidden paths count only
+/// while hidden files are shown, so git's own files (in .git, changing on
+/// every git command) don't rescan.
+fn sidebar_shows_change(path: &Path, root: &Path, show_hidden: bool, expanded: &HashSet<PathBuf>) -> bool {
+    let hidden = path
+        .strip_prefix(root)
+        .is_ok_and(|rel| rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')));
+    if hidden && !show_hidden {
+        return false;
+    }
+    let extensionless_shown =
+        path.extension().is_none() && path.parent().is_some_and(|dir| dir == root || expanded.contains(dir));
+    library::is_text_name(path) || extensionless_shown || path.is_dir() || !path.exists()
+}
+
 #[cfg(test)]
 mod language_tests {
     // Explicit imports: `super::*` would bring in gpui_kit's `test` macro.
-    use super::editor_language;
-    use std::path::Path;
+    use super::{MAX_OPEN_FOLDERS, editor_language, file_language, kept_open_folders, sidebar_shows_change};
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    /// Security review: remembered open folders are capped when loaded as
+    /// well as saved, and none leaves its sidebar folder by `..`.
+    #[test]
+    fn remembered_open_folders_stay_inside_and_are_capped() {
+        let roots = [PathBuf::from("/notes")];
+        let open = [PathBuf::from("/notes/a"), PathBuf::from("/notes/../etc"), PathBuf::from("/elsewhere")];
+        assert_eq!(kept_open_folders(&open, &roots), [PathBuf::from("/notes/a")]);
+        let many: Vec<PathBuf> = (0..MAX_OPEN_FOLDERS + 10).map(|i| PathBuf::from(format!("/notes/{i}"))).collect();
+        assert_eq!(kept_open_folders(&many, &roots).len(), MAX_OPEN_FOLDERS);
+    }
+
+    /// Security review: git's own files, and files with no extension in
+    /// closed folders, don't rescan the sidebar.
+    #[test]
+    fn only_changes_the_sidebar_shows_rescan_it() {
+        let root = std::env::temp_dir().join(format!("mscribe-rescan-{}", std::process::id()));
+        let expanded: HashSet<PathBuf> = [root.join("open")].into_iter().collect();
+        for rel in
+            ["notes.md", "deploy", "open/deploy", "closed/deploy", ".git/index", ".git/ORIG_HEAD", ".git/notes.md"]
+        {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), "x").unwrap();
+        }
+        let rescans =
+            |rel: &str, show_hidden: bool| sidebar_shows_change(&root.join(rel), &root, show_hidden, &expanded);
+        assert!(rescans("notes.md", false));
+        assert!(rescans("deploy", false), "no extension, in the folder itself");
+        assert!(rescans("open/deploy", false), "no extension, in an open folder");
+        assert!(!rescans("closed/deploy", false), "no extension, in a closed folder");
+        for git in [".git/index", ".git/ORIG_HEAD", ".git/index.lock", ".git/notes.md"] {
+            assert!(!rescans(git, false), "{git}");
+        }
+        assert!(rescans(".git/notes.md", true), "hidden files shown");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn files_get_their_language() {
@@ -1048,5 +1187,25 @@ mod language_tests {
         ] {
             assert_eq!(editor_language(Path::new(name)), lang, "{name}");
         }
+    }
+
+    #[test]
+    fn scripts_get_their_language_from_the_first_line() {
+        for (first_line, lang) in [
+            ("#!/bin/sh", "bash"),
+            ("#!/bin/bash -e", "bash"),
+            ("#!/usr/bin/env python3", "python"),
+            ("#!/usr/bin/env -S python3.12 -u", "python"),
+            ("#!/usr/bin/env FOO=1 node", "javascript"),
+            ("#! /usr/bin/ruby", "ruby"),
+            ("#!/usr/bin/perl", "text"),
+            ("# not a shebang", "text"),
+            ("", "text"),
+        ] {
+            let text = format!("{first_line}\necho hi\n");
+            assert_eq!(file_language(Path::new("deploy"), &text), lang, "{first_line:?}");
+        }
+        // A telling name wins over the first line.
+        assert_eq!(file_language(Path::new("notes.md"), "#!/bin/sh\n"), "markdown");
     }
 }

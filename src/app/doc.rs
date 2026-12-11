@@ -20,8 +20,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    AddFolder, DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
-    editor_language, find, review, scroll_sync,
+    DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
+    file_language, find, review, scroll_sync,
 };
 use crate::disk::{self, DiskAction};
 use crate::fonts;
@@ -58,6 +58,10 @@ pub(super) struct DocView {
     pub(super) file: Option<PathBuf>,
     /// Whether the editor's text differs from the file on disk.
     pub(super) dirty: bool,
+    /// "Don't Save" was chosen for it in the quit, reset or window close
+    /// under way: that goes on to the next document, but the changes are
+    /// kept, still unsaved, in case it's cancelled (security review).
+    pub(super) discard_chosen: bool,
     /// The file's text as last loaded or saved; `None` when it isn't on disk
     /// (a new document, or one deleted by another app).
     pub(super) disk_text: Option<String>,
@@ -127,7 +131,8 @@ impl DocView {
         let settings = shared.settings;
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
-                .language("markdown")
+                // Plain text until it has a name (see `set_kind`).
+                .language("text")
                 .soft_wrap(settings.wrap_lines)
                 .line_number(settings.show_line_numbers)
         });
@@ -149,13 +154,14 @@ impl DocView {
         let mut this = Self {
             file: None,
             dirty: false,
+            discard_chosen: false,
             disk_text: None,
             disk_notice: None,
             editor,
             preview,
             preview_scroll: ScrollHandle::new(),
             pending_anchor: None,
-            plain_text: false,
+            plain_text: true,
             loading: false,
             vim: super::vim_adapter::new_vim(),
             vim_head: 0,
@@ -253,13 +259,36 @@ impl DocView {
         }
     }
 
+    /// Markdown (with its preview) or other text, and the editor's
+    /// colouring, from the file's name; for a script with no telling name,
+    /// from its `#!` line.
+    pub(super) fn set_kind(&mut self, path: &Path, text: &str, cx: &mut Context<Self>) {
+        self.plain_text = !library::is_markdown(path);
+        let language = file_language(path, text);
+        self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
+    }
+
+    /// The file has a new name (renamed, moved, or saved for the first
+    /// time): its kind follows it, so `notes.md` renamed `notes.c` loses the
+    /// preview and is coloured as C.
+    fn renamed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let text = self.editor.read(cx).value().to_string();
+        self.set_kind(path, &text, cx);
+        self.sync_preview(cx);
+    }
+
     /// A file or folder was moved or renamed: follow it if it's (or holds)
     /// this document's file.
     pub(super) fn path_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         if let Some(file) = self.file.clone()
             && let Ok(rest) = file.strip_prefix(from)
         {
-            self.file = Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+            let moved = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+            self.renamed(&moved, cx);
+            self.file = Some(moved);
             cx.emit(DocEvent::FileChanged);
             cx.emit(DocEvent::Changed);
         }
@@ -365,11 +394,8 @@ impl DocView {
         self.loading = false;
         match read {
             Ok(text) => {
-                // Markdown gets the preview; other text files open editor-only.
-                self.plain_text = !library::is_markdown(&path);
-                let language = editor_language(&path);
                 self.forget_matches_before_text_change(cx);
-                self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
+                self.set_kind(&path, &text, cx);
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document starts in Normal mode; command history carries over.
                 let (ex, search) =
@@ -409,6 +435,8 @@ impl DocView {
         if self.loading {
             return;
         }
+        // Changed since "Don't Save": ask again.
+        self.discard_chosen = false;
         let text = self.editor.read(cx).value();
         let dirty = match &self.disk_text {
             Some(disk) => text.as_ref() != disk.as_str(),
@@ -503,11 +531,11 @@ impl DocView {
         self.file = None;
         self.disk_text = None;
         self.disk_notice = None;
-        self.plain_text = false;
+        self.plain_text = true;
         self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
             e.set_value("", window, cx);
-            e.set_highlighter("markdown", cx);
+            e.set_highlighter("text", cx);
         });
         self.dirty = false;
         self.sync_preview(cx);
@@ -780,6 +808,7 @@ impl DocView {
             cx.notify();
             return;
         }
+        self.renamed(&path, cx);
         self.file = Some(path);
         self.save_then(window, cx, then);
     }
@@ -805,7 +834,7 @@ impl DocView {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| crate::settings::app_dir().join("../../../Documents"));
-            let rx = cx.prompt_for_new_path(&dir, Some("Untitled.md"));
+            let rx = cx.prompt_for_new_path(&dir, Some("Untitled"));
             // The panel doesn't block the window; `this` is this document,
             // whichever tab is in front when it closes.
             cx.spawn_in(window, async move |this, cx| {
@@ -872,9 +901,10 @@ impl DocView {
             let Ok(answer) = rx.await else { return };
             this.update_in(cx, |this, window, cx| match labels.get(answer).copied() {
                 Some("Save") => this.save_then(window, cx, then),
+                // Not marked saved: if what this is part of (quitting, say)
+                // is cancelled later, the changes are still asked about.
                 Some("Don't Save") => {
-                    this.dirty = false;
-                    cx.emit(DocEvent::Changed);
+                    this.discard_chosen = true;
                     then(this, window, cx);
                 }
                 Some(l) if l.starts_with("Review") => this.review_before_save(Box::new(then), window, cx),
@@ -1002,23 +1032,13 @@ impl DocView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Pick a file in the sidebar, open one with ⌘O, or add a folder with ⇧⌘O."),
+                    .child("Pick a file in the sidebar, or open a file or folder with ⌘O."),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("welcome-add")
-                            .label("Add Folder…")
-                            .primary()
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)),
-                    )
-                    .child(
-                        Button::new("welcome-open")
-                            .label("Open File…")
-                            .outline()
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFile), cx)),
-                    ),
+                Button::new("welcome-open")
+                    .label("Open…")
+                    .primary()
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFile), cx)),
             )
     }
 }
