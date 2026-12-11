@@ -207,6 +207,14 @@ pub fn forget(path: &Path, cx: &mut App) {
     }
 }
 
+/// Forget every bookmark and end all access (Reset mscribe…).
+pub fn forget_all(cx: &mut App) {
+    let store = cx.default_global::<AccessStore>();
+    store.active.clear();
+    store.bookmarks.clear();
+    let _ = std::fs::remove_file(path());
+}
+
 impl AccessStore {
     /// Drop the bookmark and any access for `path`. Returns whether a
     /// bookmark was dropped.

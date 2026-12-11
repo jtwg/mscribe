@@ -24,6 +24,13 @@ const IMPORT_THEME_HELP: &str = "Change mscribe's colors to those of a macOS Ter
      You can find these themes online, or export one from Terminal: Settings › Profiles, \
      select a profile, then ⋯ › Export…";
 
+/// Beside Reset mscribe….
+const RESET_HINT: &str = "Return every setting to how it was when mscribe was installed. Imported themes are kept.";
+
+/// The Reset mscribe… confirmation.
+const RESET_DETAIL: &str = "Every setting goes back to how it was when mscribe was installed, every window closes, \
+     and the sidebar's folders are removed. Imported themes are kept. Your files aren't changed.";
+
 /// A font in a picker, drawn in its own typeface.
 #[derive(Clone)]
 struct FontItem {
@@ -158,6 +165,48 @@ impl SettingsWindow {
             Ok((handle, _)) => cx.set_global(SettingsWindowHandle(Some(handle))),
             Err(err) => eprintln!("mscribe: could not open Settings: {err:#}"),
         }
+    }
+
+    /// Close Settings, if it's open (Reset mscribe…).
+    pub fn close(cx: &mut App) {
+        if let Some(handle) = cx.try_global::<SettingsWindowHandle>().and_then(|h| h.0) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        cx.set_global(SettingsWindowHandle(None));
+    }
+
+    /// Reset mscribe…: confirm, then put everything back as after installing.
+    fn confirm_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            "Reset mscribe?",
+            Some(RESET_DETAIL),
+            &["Reset", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if rx.await == Ok(0) {
+                cx.update(|cx| cx.defer(crate::app::reset_all));
+            }
+        })
+        .detach();
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_6()
+            .py_3()
+            .gap_4()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("reset")
+                    .label("Reset mscribe\u{2026}")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_reset(window, cx))),
+            )
+            .child(hint(RESET_HINT, cx.theme().muted_foreground))
     }
 
     fn new(
@@ -605,6 +654,7 @@ impl Render for SettingsWindow {
             .text_sm()
             .child(self.render_toolbar(pane, cx))
             .child(div().flex_1().p_6().child(body))
+            .child(self.render_footer(cx))
             .into_any_element()
     }
 }

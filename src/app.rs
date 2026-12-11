@@ -19,7 +19,7 @@ use menus::{
     ActualSize, Bigger, CloseWindow, DuplicateDocument, MoveDocument, RenameDocument, ShowDocumentInFinder, Smaller,
 };
 pub use menus::{key_bindings, register_app_actions};
-pub use windows::{front as front_window, open_window, restore_session, save_session};
+pub use windows::{front as front_window, open_window, reset_all, restore_session, save_session};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

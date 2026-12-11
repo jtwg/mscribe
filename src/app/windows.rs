@@ -106,6 +106,34 @@ pub fn quit_all(cx: &mut App) {
         .ok();
 }
 
+/// Settings › Reset mscribe…: put mscribe back as it was when installed.
+/// After asking about unsaved changes (Cancel stops), every window closes,
+/// the settings, open windows, sidebar folders (and access to them) and Vim
+/// history are forgotten, and one new window opens. Imported themes stay.
+pub fn reset_all(cx: &mut App) {
+    let next = all(cx).into_iter().find(|(_, v)| v.upgrade().is_some_and(|v| v.read(cx).any_dirty(cx)));
+    if let Some((handle, view)) = next {
+        handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                view.update(cx, |this, cx| {
+                    this.confirm_discard_all(window, cx, Box::new(|_, _, cx| cx.defer(reset_all)));
+                })
+                .ok();
+            })
+            .ok();
+        return;
+    }
+    crate::settings_window::SettingsWindow::close(cx);
+    for (handle, _) in all(cx) {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    cx.set_global(MainWindows::default());
+    crate::settings::forget_saved_state();
+    crate::access::forget_all(cx);
+    open_window(None, false, cx);
+}
+
 /// Save every open window, front first (as mscribe quits).
 pub fn save_session(cx: &mut App) {
     let mut windows = Vec::new();

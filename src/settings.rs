@@ -125,6 +125,23 @@ pub fn app_dir() -> PathBuf {
     home.join("Library/Application Support/mscribe")
 }
 
+/// What Reset mscribe… forgets, in `app_dir()`: the settings, the windows
+/// to reopen and the Vim history. (Folder access is `access::forget_all`;
+/// imported themes, in `themes/`, stay.)
+const SAVED_STATE: [&str; 3] = ["settings.json", "session.json", "vim_history.json"];
+
+/// Delete the saved settings, windows and Vim history, so the next start
+/// is as after installing.
+pub fn forget_saved_state() {
+    forget_saved_state_in(&app_dir());
+}
+
+fn forget_saved_state_in(dir: &std::path::Path) {
+    for name in SAVED_STATE {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
 impl Settings {
     fn path() -> PathBuf {
         app_dir().join("settings.json")
@@ -175,6 +192,22 @@ mod tests {
         assert_eq!(back.folders, s.folders);
         assert_eq!(back.theme, s.theme);
         assert_eq!(back.layout, Layout::Read);
+    }
+
+    #[test]
+    fn reset_forgets_settings_windows_and_history_but_keeps_themes() {
+        let dir = std::env::temp_dir().join(format!("mscribe-reset-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        for name in SAVED_STATE {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        std::fs::write(dir.join("themes/gruvbox.terminal"), "theme").unwrap();
+        forget_saved_state_in(&dir);
+        for name in SAVED_STATE {
+            assert!(!dir.join(name).exists(), "{name} should be gone");
+        }
+        assert!(dir.join("themes/gruvbox.terminal").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
