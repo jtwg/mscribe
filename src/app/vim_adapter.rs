@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle, TextDecoration};
 use gpui_kit::*;
 
 use super::Save;
@@ -566,13 +566,28 @@ impl DocView {
         }
         self.block_cursor_at = want.clone();
         self.block_drawn = block.clone();
+        // Visual block looks like the selection: a block 33% of the way from
+        // the page colour to the text colour, its text whichever of the two
+        // reads better on it (as the editor draws its own selection).
+        let (page, ink) = (cx.theme().background, cx.theme().foreground);
+        let fill = gpui_kit::base::input::selection_fill(page, ink, gpui_kit::base::input::SELECTION_STRENGTH);
+        let style = HighlightStyle {
+            color: Some(gpui_kit::base::input::mark_text(page, ink, fill)),
+            background_color: Some(fill),
+            ..Default::default()
+        };
+        let block: Vec<TextDecoration> =
+            block.into_iter().filter(|r| r.end > r.start).map(|r| TextDecoration::new(r, style)).collect();
+        match &self.visual_block {
+            Some(collection) => collection.set(block, cx),
+            None if !block.is_empty() => {
+                let collection = self.editor.update(cx, |e, cx| e.create_decorations_collection(block, cx));
+                self.visual_block = Some(collection);
+            }
+            None => {}
+        }
         let caret = cx.theme().caret.opacity(0.45);
-        let selection = cx.theme().selection;
-        let mut decorations: Vec<RangeDecoration> = block
-            .into_iter()
-            .filter(|r| r.end > r.start)
-            .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(selection))
-            .collect();
+        let mut decorations: Vec<RangeDecoration> = Vec::new();
         if let Some(range) = want.filter(|r| r.end > r.start) {
             decorations.push(RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(caret));
         }

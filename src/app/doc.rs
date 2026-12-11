@@ -83,8 +83,9 @@ pub(super) struct DocView {
     pub(super) vim_message: Option<SharedString>,
     pub(super) block_cursor: Option<RangeDecorationCollection>,
     pub(super) block_cursor_at: Option<std::ops::Range<usize>>,
-    /// The Visual block ranges drawn.
+    /// The Visual block ranges drawn, and the decorations drawing them.
     pub(super) block_drawn: Vec<std::ops::Range<usize>>,
+    pub(super) visual_block: Option<gpui_kit::component::input::TextDecorationCollection>,
     /// Find: the bar, the query and its matches in this document.
     pub(super) find: find::FindState,
     /// Split view's scroll sync.
@@ -168,6 +169,7 @@ impl DocView {
             block_cursor: None,
             block_cursor_at: None,
             block_drawn: Vec::new(),
+            visual_block: None,
             find: find::FindState::default(),
             scroll_sync: scroll_sync::ScrollSync::default(),
             review: None,
