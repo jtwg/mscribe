@@ -67,10 +67,10 @@ cp "target/release/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 cp assets/fonts/OFL.txt "$APP/Contents/Resources/YoungSerif-OFL.txt"
 
 # ---- Neovim, for Vim mode ----------------------------------------------------
-# From vendor/neovim (scripts/fetch-neovim.sh). Only what editing needs:
+# From vendor/neovim (scripts/build-neovim.sh). Only what editing needs:
 # mscribe never sets a file type, so syntax files, help, colour schemes,
 # spelling and the like would never load.
-NVIM_DIR=vendor/neovim/nvim-macos-arm64
+NVIM_DIR=vendor/neovim/nvim
 if [ -x "$NVIM_DIR/bin/nvim" ]; then
     mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/nvim/runtime"
     cp "$NVIM_DIR/bin/nvim" "$APP/Contents/Helpers/nvim"
@@ -88,7 +88,7 @@ if [ -x "$NVIM_DIR/bin/nvim" ]; then
     # Its licence (Apache 2.0, the Vim licence, and its libraries') goes with it.
     cp assets/licenses/neovim-LICENSE.txt "$APP/Contents/Resources/nvim/LICENSE.txt"
 else
-    say "Neovim not found in vendor/neovim: Vim mode will need an nvim on the PATH (run scripts/fetch-neovim.sh)"
+    say "Neovim not found in vendor/neovim: Vim mode will need an nvim on the PATH (run scripts/build-neovim.sh)"
 fi
 
 # ---- Icon ----------------------------------------------------------------

@@ -7,5 +7,5 @@ samples/security/*fdp.command
 vendor/*/target/
 # The mscribe.dev website, kept outside the repository (uploaded by hand).
 /site/
-# Neovim for Vim mode, fetched by scripts/fetch-neovim.sh.
+# Neovim for Vim mode, built by scripts/build-neovim.sh.
 /vendor/neovim/
