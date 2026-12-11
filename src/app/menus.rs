@@ -232,10 +232,7 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &ShowHelp, cx| cx.open_url(&format!("{REPO}#readme")));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues")));
     cx.on_action(|_: &About, cx| {
-        let detail = format!(
-            "Version {}\nA Markdown reader and editor for macOS.\n\nCopyright 2026 Joshua Sibelman.\nSource available under FSL-1.1-MIT.",
-            env!("CARGO_PKG_VERSION")
-        );
+        let detail = format!("Version {}\nCopyright 2026 Joshua Sibelman", env!("CARGO_PKG_VERSION"));
         with_front_window(cx, move |window, cx| {
             let _ = window.prompt(PromptLevel::Info, "mscribe", Some(&detail), &["OK"], cx);
         });
