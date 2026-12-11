@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Selectable as _, h_flex};
+use gpui_kit::base::{Disableable as _, Selectable as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -614,22 +614,27 @@ impl MainWindow {
     }
 
     /// The view controls for group `g`'s document: Edit / Split / Read and,
-    /// in Read, the reading width, as compact icons.
+    /// in Read, the reading width, as compact icons. Other text (and an
+    /// empty document) has no preview: the buttons stay, disabled, so the
+    /// bar doesn't change shape between tabs.
     fn render_view_controls(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let doc = self.groups[g].tabs[self.groups[g].active].read(cx);
-        if doc.plain_text || doc.is_blank() {
-            return div().into_any_element();
-        }
+        let markdown = !doc.plain_text && !doc.is_blank();
         let (layout, width) = (doc.settings.layout, doc.settings.width);
         let id = |name: &str| SharedString::from(format!("{name}-{g}"));
         let view_button = |name: &str, icon: IconName, tip: &'static str, this_layout: Layout| {
-            Button::new(id(name)).icon(icon).xsmall().ghost().selected(layout == this_layout).tooltip(tip).on_click(
-                cx.listener(move |this, _, window, cx| {
+            Button::new(id(name))
+                .icon(icon)
+                .xsmall()
+                .ghost()
+                .disabled(!markdown)
+                .selected(markdown && layout == this_layout)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus_group(g, window, cx);
                     let doc = this.doc().clone();
                     doc.update(cx, |d, cx| d.set_layout(this_layout, cx));
-                }),
-            )
+                }))
         };
         let width_button = |name: &str, icon: IconName, tip: &'static str, this_width: ReadingWidth| {
             Button::new(id(name)).icon(icon).xsmall().ghost().selected(width == this_width).tooltip(tip).on_click(
@@ -644,7 +649,7 @@ impl MainWindow {
             .flex_none()
             .gap_0p5()
             .px_1()
-            .when(layout == Layout::Read, |d| {
+            .when(markdown && layout == Layout::Read, |d| {
                 d.child(width_button(
                     "width-readable",
                     IconName::FoldHorizontal,

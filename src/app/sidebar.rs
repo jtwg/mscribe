@@ -146,6 +146,8 @@ impl MainWindow {
                         self.rescan(ix, cx);
                     }
                 }
+                // Remembered for next time.
+                self.save_settings(cx);
                 cx.notify();
             }
             NodeKind::File => self.open_path(path, window, cx),
@@ -541,8 +543,7 @@ impl MainWindow {
                 (NodeKind::Folder, false) => {
                     Icon::new(IconName::FolderClosed).size_4().text_color(muted).into_any_element()
                 }
-                // Files have no icon; the gap keeps names in line with folders.
-                (NodeKind::File, _) => div().w(px(16.)).into_any_element(),
+                (NodeKind::File, _) => Icon::new(IconName::FileText).size_4().text_color(muted).into_any_element(),
             };
             let subtitle = row.is_root.then(|| {
                 let shown = match &home {
@@ -690,7 +691,7 @@ impl MainWindow {
                     .when(self.folders.is_empty(), |d| {
                         d.child(
                             div().p_3().text_sm().text_color(muted).child(
-                                "Add any folder on your Mac. mscribe shows the text files inside it and never moves or copies them.",
+                                "Open any folder on your Mac. mscribe shows the text files inside it and never moves or copies them.",
                             ),
                         )
                     }),
@@ -698,7 +699,7 @@ impl MainWindow {
             .when(!searching, |d| d.child(
                 div().p_3().border_t_1().border_color(theme.sidebar_border).child(
                     Button::new("add-folder")
-                        .label("Add Folder…")
+                        .label("Open Folder…")
                         .small()
                         .outline()
                         .w_full()

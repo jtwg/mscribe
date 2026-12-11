@@ -1024,14 +1024,14 @@ impl DocView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Pick a file in the sidebar, open one with ⌘O, or add a folder with ⇧⌘O."),
+                    .child("Pick a file in the sidebar, open one with ⌘O, or open a folder with ⇧⌘O."),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("welcome-add")
-                            .label("Add Folder…")
+                            .label("Open Folder…")
                             .primary()
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)),
                     )

@@ -149,7 +149,11 @@ impl MainWindow {
             }
         }));
 
-        let expanded = settings.folders.iter().cloned().collect();
+        // The folders open last time, else every sidebar folder.
+        let expanded = match &settings.open_folders {
+            Some(open) => open.iter().filter(|p| settings.folders.iter().any(|f| p.starts_with(f))).cloned().collect(),
+            None => settings.folders.iter().cloned().collect(),
+        };
         let folders = settings.folders.iter().map(|p| Folder::new(p.clone())).collect();
         let mut this = Self {
             settings,
@@ -215,7 +219,7 @@ impl MainWindow {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("Add Folder".into()),
+            prompt: Some("Open Folder".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
@@ -673,12 +677,24 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Save the settings and pass them to the other windows.
+    /// Save the settings and pass them to the other windows. The sidebar's
+    /// open folders go with them, to open again next time.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.open_folders = Some(self.open_folders());
         if let Err(err) = self.settings.save() {
             self.status = Some(Status::error(format!("Couldn't save settings: {err:#}")));
         }
         self.broadcast_settings(cx);
+    }
+
+    /// The open folders inside sidebar folders, sorted, at most
+    /// `MAX_OPEN_FOLDERS` (a damaged settings file can't ask for more).
+    fn open_folders(&self) -> Vec<PathBuf> {
+        let mut open: Vec<PathBuf> =
+            self.expanded.iter().filter(|p| self.folders.iter().any(|f| p.starts_with(&f.path))).cloned().collect();
+        open.sort();
+        open.truncate(MAX_OPEN_FOLDERS);
+        open
     }
 
     // ---- Rendering -------------------------------------------------------
@@ -1014,6 +1030,9 @@ fn editor_language(path: &Path) -> &'static str {
         _ => "text",
     }
 }
+
+/// The most sidebar folders remembered as open.
+const MAX_OPEN_FOLDERS: usize = 2000;
 
 /// The editor's colouring for a file: by its name, else (a script with no
 /// telling name) by the program its `#!` line runs.

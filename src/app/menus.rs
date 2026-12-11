@@ -127,7 +127,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
-            MenuItem::action("Add Folder…", AddFolder),
+            MenuItem::action("Open Folder…", AddFolder),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),

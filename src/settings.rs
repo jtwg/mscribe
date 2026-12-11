@@ -81,6 +81,10 @@ pub struct Settings {
     pub sync_scrolling: bool,
     pub wrap_lines: bool,
     pub settings_pane: SettingsPane,
+    /// The sidebar folders (and folders in them) that were open, so they
+    /// open again next time; `None` until first saved, when every sidebar
+    /// folder starts open.
+    pub open_folders: Option<Vec<PathBuf>>,
 }
 
 impl Default for Settings {
@@ -106,6 +110,7 @@ impl Default for Settings {
             sync_scrolling: true,
             wrap_lines: true,
             settings_pane: SettingsPane::Text,
+            open_folders: None,
         }
     }
 }
@@ -149,6 +154,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_folders_are_remembered_and_old_settings_open_every_folder() {
+        let old: Settings = serde_json::from_str(r#"{"folders": ["/tmp/notes"]}"#).unwrap();
+        assert_eq!(old.open_folders, None, "settings from before open folders were kept");
+        let s = Settings { open_folders: Some(vec![PathBuf::from("/tmp/notes/drafts")]), ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.open_folders, s.open_folders);
+    }
 
     #[test]
     fn round_trips_through_json() {
