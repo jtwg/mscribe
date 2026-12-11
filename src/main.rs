@@ -4,6 +4,7 @@
 // mscribe's own code has no `unsafe`; the compiler keeps it that way.
 #![forbid(unsafe_code)]
 
+mod about_window;
 mod access;
 mod app;
 mod assets;

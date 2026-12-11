@@ -180,7 +180,8 @@ The supported, signed build will be available on the Mac App Store.
 
 mscribe uses third-party libraries under their own licenses, including GPUI Kit
 and GPUI (Apache-2.0; one GPUI Kit crate is included, with a small change, in
-`vendor/`), Lucide icons (ISC) and the Tree-sitter grammars used for syntax
+`vendor/`), Lucide icons (ISC), the Young Serif font (SIL Open Font License,
+`assets/fonts/OFL.txt`) and the Tree-sitter grammars used for syntax
 highlighting (MIT or Apache-2.0).
 
 ## Contributing

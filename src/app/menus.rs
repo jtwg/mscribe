@@ -232,10 +232,7 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &ShowHelp, cx| cx.open_url(&format!("{REPO}#readme")));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues")));
     cx.on_action(|_: &About, cx| {
-        let detail = format!("Version {}\nCopyright 2026 Joshua Sibelman", env!("CARGO_PKG_VERSION"));
-        with_front_window(cx, move |window, cx| {
-            let _ = window.prompt(PromptLevel::Info, "mscribe", Some(&detail), &["OK"], cx);
-        });
+        crate::about_window::AboutWindow::open(cx);
     });
     cx.on_action(|_: &Minimize, cx| with_front_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_front_window(cx, |window, _| window.zoom_window()));
