@@ -75,22 +75,35 @@ build() {
 }
 
 # For Apple silicon and Intel Macs, as mscribe is, on the oldest macOS it
-# runs on; Intel needs Rosetta (softwareupdate --install-rosetta).
-build arm64
-build x86_64
+# runs on. Intel's is built under Rosetta; without it, Apple silicon's only
+# (enough for a build to use yourself, not for the App Store).
+ARCHS="arm64"
+if arch -x86_64 /usr/bin/true 2>/dev/null; then
+    ARCHS="arm64 x86_64"
+else
+    echo "Note: Rosetta isn't installed, so this Neovim is for Apple silicon only"
+    echo "      (softwareupdate --install-rosetta, then run this again, for Intel too)."
+fi
+for arch in $ARCHS; do
+    build $arch
+done
 
 # One program for both; the runtime files are the same.
 cp -R "$WORK/nvim-arm64" "$DIR/nvim"
-lipo -create -output "$DIR/nvim/bin/nvim" "$WORK/nvim-arm64/bin/nvim" "$WORK/nvim-x86_64/bin/nvim"
-diff -rq "$WORK/nvim-arm64/share" "$WORK/nvim-x86_64/share" >/dev/null || {
-    echo "Error: the two builds' runtime files differ." >&2
-    exit 1
-}
-
-# Check the result: both architectures, no LGPL code, and it says it's ours.
 NVIM="$DIR/nvim/bin/nvim"
-[ "$(lipo -archs "$NVIM")" = "x86_64 arm64" ] || { echo "Error: $NVIM isn't for both Apple silicon and Intel." >&2; exit 1; }
-for arch in arm64 x86_64; do
+if [ "$ARCHS" != arm64 ]; then
+    lipo -create -output "$NVIM" "$WORK/nvim-arm64/bin/nvim" "$WORK/nvim-x86_64/bin/nvim"
+    diff -rq "$WORK/nvim-arm64/share" "$WORK/nvim-x86_64/share" >/dev/null || {
+        echo "Error: the two builds' runtime files differ." >&2
+        exit 1
+    }
+fi
+
+# Check the result: its architectures, no LGPL code, and it says it's ours.
+for arch in $ARCHS; do
+    lipo "$NVIM" -verify_arch $arch || { echo "Error: $NVIM has no $arch." >&2; exit 1; }
+done
+for arch in $ARCHS; do
     if nm -arch $arch "$NVIM" | grep -qE ' _(unibi_|xdl_(prepare|emit|do_|merge|recs))'; then
         echo "Error: $NVIM ($arch) still has unibilium or xdiff in it." >&2
         exit 1
@@ -100,4 +113,4 @@ for arch in arm64 x86_64; do
         exit 1
     }
 done
-echo "Neovim v$VERSION-mscribe (Apple silicon and Intel) is in $DIR/nvim"
+echo "Neovim v$VERSION-mscribe ($ARCHS) is in $DIR/nvim"

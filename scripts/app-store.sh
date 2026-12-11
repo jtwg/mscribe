@@ -98,6 +98,8 @@ cp assets/macos/mscribe.entitlements "$ENT"
 say "Signing mscribe $VERSION ($BUILD) for the App Store"
 # Neovim (Vim mode) first, inside mscribe's sandbox; the app's signature covers it.
 if [ -f "$APP/Contents/Helpers/nvim" ]; then
+    lipo "$APP/Contents/Helpers/nvim" -verify_arch arm64 x86_64 \
+        || fail "Neovim isn't for both Apple silicon and Intel: run scripts/build-neovim.sh with Rosetta installed."
     codesign --force --timestamp --options runtime --entitlements assets/macos/nvim-app-store.entitlements \
         --sign "$APP_SIGNER" "$APP/Contents/Helpers/nvim"
 fi
