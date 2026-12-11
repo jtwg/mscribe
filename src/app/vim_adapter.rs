@@ -334,6 +334,7 @@ impl DocView {
         let file = self.file.clone();
         let dirty = self.dirty;
         let view = self.editor_view(cx);
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         let doc = &mut self.vim;
         let result = cx.default_global::<NvimHost>().session().and_then(|s| {
             // This document's buffer, made (again, if Neovim restarted).
@@ -365,12 +366,15 @@ impl DocView {
                     doc.view = new_view;
                 }
             }
+            if let Some(text) = &clipboard {
+                s.set_clipboard(text)?;
+            }
             let state = send(s, buf, &mut doc.tick)?;
             doc.screen = s.screen.clone();
             let requests = s.take_requests();
-            Ok((state, requests))
+            Ok((state, requests, s.take_copied()))
         });
-        let (state, requests) = match result {
+        let (state, requests, copied) = match result {
             Ok(r) => r,
             Err(err) => {
                 // Without Neovim, keys type as usual (the editor isn't
@@ -381,6 +385,9 @@ impl DocView {
                 return false;
             }
         };
+        if let Some(text) = copied {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         self.show_vim_state(state, window, cx);
         for (buf, request) in requests {
             if self.vim.buf.is_some_and(|(_, b)| b == buf) {

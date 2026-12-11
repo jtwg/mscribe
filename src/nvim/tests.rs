@@ -180,3 +180,31 @@ fn the_view_follows_the_editor() {
     assert_eq!((state.top, state.cursor.0), (80, 89), "M: the middle of 20 lines");
     s.delete_buffer(buf);
 }
+
+/// The `+` and `*` registers are the clipboard mscribe gives Neovim, and
+/// what's copied to them comes back to mscribe.
+#[test]
+fn the_plus_and_star_registers_are_the_clipboard() {
+    let Some(mut s) = session() else { return };
+    let buf = s.create_buffer("one two\nthree", None).unwrap();
+    s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    s.input(buf, "\"+yiw", &mut tick).unwrap();
+    assert_eq!(s.take_copied().as_deref(), Some("one"));
+    s.input(buf, "j\"*yy", &mut tick).unwrap();
+    assert_eq!(s.take_copied().as_deref(), Some("three\n"), "a line, with its line break");
+    // Plain yanks stay in Neovim.
+    s.input(buf, "yy", &mut tick).unwrap();
+    assert_eq!(s.take_copied(), None);
+    // Text ending in a line break pastes as lines, other text where the cursor is.
+    s.set_clipboard("pasted\n").unwrap();
+    s.input(buf, "gg\"+p", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "one two\npasted\nthree");
+    s.set_clipboard("X").unwrap();
+    s.input(buf, "gg\"*P", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "Xone two\npasted\nthree");
+    s.set_clipboard("a\r\nb\r\n").unwrap();
+    s.input(buf, "G\"+p", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "Xone two\npasted\nthree\na\nb");
+    s.delete_buffer(buf);
+}

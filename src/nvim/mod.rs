@@ -130,6 +130,10 @@ pub struct Session {
     /// The screen's size, in columns and lines.
     width: u64,
     rows: u64,
+    /// The clipboard's text as both sides last had it.
+    clipboard: Option<String>,
+    /// What Neovim copied to the clipboard (`"+y`), for mscribe to put there.
+    copied: Option<String>,
 }
 
 /// How long to wait for Neovim to finish with keys before taking it that
@@ -157,6 +161,21 @@ o.undolevels = 1000; o.hlsearch = false; o.incsearch = true
 o.laststatus = 0; o.cmdheight = 0; o.scrolloff = 0; o.sidescrolloff = 0
 
 local function tell(action) vim.rpcnotify(chan, 'mscribe', action, vim.api.nvim_get_current_buf()) end
+
+-- The + and * registers are the macOS clipboard: mscribe hands Neovim the
+-- clipboard's text before each key, and puts what's copied on it.
+_G.mscribe_clip = { {}, 'v' }
+local function copy(lines, regtype)
+  _G.mscribe_clip = { lines, regtype }
+  vim.rpcnotify(chan, 'clipboard', lines, regtype)
+end
+local function paste() return _G.mscribe_clip end
+vim.g.clipboard = {
+  name = 'mscribe',
+  copy = { ['+'] = copy, ['*'] = copy },
+  paste = { ['+'] = paste, ['*'] = paste },
+  cache_enabled = 0,
+}
 
 -- Writing the document is mscribe's save; any other write is refused.
 vim.api.nvim_create_autocmd({ 'BufWriteCmd', 'FileWriteCmd', 'FileAppendCmd' }, {
@@ -262,6 +281,8 @@ impl Session {
             current: None,
             width: width.max(20),
             rows: height.max(5),
+            clipboard: None,
+            copied: None,
         };
         session.drain(Duration::ZERO);
         Ok(session)
@@ -488,6 +509,29 @@ impl Session {
         std::mem::take(&mut self.requests)
     }
 
+    /// The macOS clipboard's text, for the `+` and `*` registers: sent only
+    /// when it changed, and not in the middle of a command (Neovim might
+    /// not answer then). Text ending in a line break pastes as lines.
+    pub fn set_clipboard(&mut self, text: &str) -> Result<(), String> {
+        if self.blocking || self.clipboard.as_deref() == Some(text) {
+            return Ok(());
+        }
+        let unix = text.replace("\r\n", "\n");
+        let (body, regtype) = match unix.strip_suffix('\n') {
+            Some(body) => (body, "V"),
+            None => (unix.as_str(), "v"),
+        };
+        let lines: Vec<Value> = body.split('\n').map(Value::from).collect();
+        self.rpc.lua("_G.mscribe_clip = { ... }", vec![Value::Array(lines), regtype.into()])?;
+        self.clipboard = Some(text.to_string());
+        Ok(())
+    }
+
+    /// What Neovim copied to the clipboard since last asked.
+    pub fn take_copied(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
     /// Handle notifications: wait up to `wait` for a `flush` (Neovim done
     /// drawing), then take whatever else has arrived.
     fn drain(&mut self, wait: Duration) {
@@ -530,6 +574,22 @@ impl Session {
                         _ => continue,
                     };
                     self.requests.push((buf, request));
+                }
+                "clipboard" => {
+                    let lines: Vec<&str> = args
+                        .first()
+                        .and_then(Value::as_array)
+                        .map(|l| l.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    let linewise = args.get(1).and_then(Value::as_str).is_some_and(|t| t.starts_with('V'));
+                    // Lines come with an empty one at the end (the last
+                    // line break), or not, depending on how they were copied.
+                    let mut text = lines.join("\n");
+                    if linewise && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    self.clipboard = Some(text.clone());
+                    self.copied = Some(text);
                 }
                 _ => {}
             }
