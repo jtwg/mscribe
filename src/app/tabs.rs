@@ -311,7 +311,8 @@ impl MainWindow {
     }
 
     /// File › Close Tab (⌘W): close the document in front, asking about
-    /// unsaved changes; the window's last tab closes the window.
+    /// unsaved changes; the window's last tab empties instead (see
+    /// `remove_doc`).
     pub(super) fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc().clone();
         doc.update(cx, |d, cx| d.request_close(window, cx));
@@ -324,12 +325,21 @@ impl MainWindow {
         doc.update(cx, |d, cx| d.request_close(window, cx));
     }
 
-    /// Drop a document's tab without asking. An empty group goes away; the
-    /// window's last tab closes the window.
+    /// Drop a document's tab without asking. An empty group goes away. The
+    /// window's last tab stays, emptied back to the start screen; closing
+    /// it when it's already empty closes the window.
     pub(super) fn remove_doc(&mut self, doc: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some((g, t)) = self.position_of(doc) else { return };
         if self.groups.len() == 1 && self.groups[0].tabs.len() == 1 {
-            window.remove_window();
+            let last = self.groups[0].tabs[0].clone();
+            if last.read(cx).is_blank() {
+                window.remove_window();
+            } else {
+                last.update(cx, |d, cx| d.clear_document(window, cx));
+                self.update_title(window, cx);
+                self.refresh_menus(cx);
+                self.refresh_watches(cx);
+            }
             return;
         }
         self.groups[g].tabs.remove(t);
@@ -657,17 +667,16 @@ impl MainWindow {
     }
 
     /// The tab bar of group `g`, with the view controls of its active
-    /// document on the right. The tabs show when there's more than one, or
-    /// more than one group.
+    /// document on the right. A lone document has its tab too, so the bar
+    /// doesn't change shape as tabs come and go.
     pub(super) fn render_tab_bar(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (bar_bg, active_bg, border, muted, hover) =
             (theme.title_bar, theme.background, theme.border, theme.muted_foreground, theme.secondary_hover);
         let group = &self.groups[g];
         let focused = g == self.focused_group;
-        let show_tabs = group.tabs.len() > 1 || self.groups.len() > 1;
         let mut tabs = Vec::new();
-        for (ix, doc) in group.tabs.iter().enumerate().filter(|_| show_tabs) {
+        for (ix, doc) in group.tabs.iter().enumerate() {
             let (title, dirty) = {
                 let d = doc.read(cx);
                 (SharedString::from(crate::links::display_safe(&d.title())), d.dirty)

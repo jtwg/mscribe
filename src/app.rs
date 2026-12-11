@@ -385,6 +385,11 @@ impl MainWindow {
     // ---- Changes on disk -------------------------------------------------
 
     fn start_watching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not in tests: the watcher's thread would wake the window's task
+        // from outside the test scheduler's thread when a window closes.
+        if cfg!(test) {
+            return;
+        }
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         match Watcher::new(tx) {
             Ok(w) => self.watcher = Some(w),

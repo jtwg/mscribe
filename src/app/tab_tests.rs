@@ -530,3 +530,27 @@ fn a_file_moved_while_opening_is_followed(cx: &mut TestAppContext) {
     other.read_with(cx, |d, _| assert!(!d.loading, "the wait stopped"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Closing the window's last tab leaves the window, on an empty document;
+/// closing that empty tab closes the window.
+#[gpui_kit::test]
+fn closing_the_last_tab_empties_it(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let dir = temp_dir("last-tab");
+    let file = dir.join("notes.md");
+    std::fs::write(&file, "# Notes").unwrap();
+    view.update_in(cx, |this, window, cx| this.open_path(file.clone(), window, cx));
+    let doc = front(&view, cx);
+    assert_eq!(doc.read_with(cx, |d, _| d.file.clone()), Some(file));
+    let handle = cx.update(|window, _| window.window_handle());
+
+    doc.update_in(cx, |d, window, cx| d.request_close(window, cx));
+    assert!(cx.update(|_, cx| cx.windows().contains(&handle)), "the window stays");
+    assert_eq!(tab_counts(&view, cx), vec![1]);
+    assert!(front(&view, cx).read_with(cx, |d, _| d.is_blank()), "on an empty document");
+
+    front(&view, cx).update_in(cx, |d, window, cx| d.request_close(window, cx));
+    let open = cx.cx.update(|cx| cx.windows().contains(&handle));
+    assert!(!open, "closing the empty tab closes the window");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
