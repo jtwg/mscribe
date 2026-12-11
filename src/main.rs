@@ -17,6 +17,7 @@ mod fonts;
 mod fsutil;
 mod library;
 mod links;
+mod nvim;
 mod search;
 mod session;
 mod settings;

@@ -96,6 +96,11 @@ cp assets/macos/mscribe.entitlements "$ENT"
 /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $APP_ID" "$ENT"
 /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $TEAM" "$ENT"
 say "Signing mscribe $VERSION ($BUILD) for the App Store"
+# Neovim (Vim mode) first, inside mscribe's sandbox; the app's signature covers it.
+if [ -f "$APP/Contents/Helpers/nvim" ]; then
+    codesign --force --timestamp --options runtime --entitlements assets/macos/nvim-app-store.entitlements \
+        --sign "$APP_SIGNER" "$APP/Contents/Helpers/nvim"
+fi
 codesign --force --timestamp --options runtime --entitlements "$ENT" --sign "$APP_SIGNER" "$APP"
 codesign --verify --strict --deep "$APP"
 

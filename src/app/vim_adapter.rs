@@ -1,9 +1,17 @@
-//! Connects the plain-text Vim engine to the GPUI Kit editor.
+//! Connects Neovim (see `crate::nvim`) to the GPUI Kit editor.
 //!
 //! Keys are taken by a keystroke interceptor, which runs before key bindings
-//! and text input, so Vim sees them first. In Normal and Visual modes the
-//! editor is read-only, so a key that slips past can never type into the
-//! document; Vim's own edits go through the editor's undoable API.
+//! and text input, so Vim sees them first, and sent to the document's
+//! Neovim buffer; the text, cursor, mode and selection that come back are
+//! shown in the editor. While Vim is on the editor is read-only, so a key
+//! that slips past can never type into the document; Neovim's changes go
+//! through the editor's API.
+//!
+//! Changes made outside Vim (a reload from disk, Find and Replace, the
+//! table editor) and cursor moves (a click, Find) reach Neovim before the
+//! next key.
+
+use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
@@ -11,11 +19,163 @@ use gpui_kit::*;
 
 use super::Save;
 use super::doc::{DocEvent, DocView};
-use crate::settings::{Layout, app_dir};
-use crate::vim::{self, Command, Ctx, Key, Mode, Vim, history};
+use crate::nvim::{self, Mode, Request, Screen, Session, State};
+use crate::settings::Layout;
+use crate::vim::{Command, Key, Side};
 
-/// Translate a GPUI keystroke for Vim. `None` = not a Vim key (e.g. ⌘S),
-/// which goes through to the app as usual.
+/// Neovim, shared by every window; started the first time Vim gets a key.
+#[derive(Default)]
+pub(super) struct NvimHost {
+    session: Option<Session>,
+    /// Why Neovim couldn't be started, once it was tried.
+    failed: Option<String>,
+}
+impl Global for NvimHost {}
+
+impl NvimHost {
+    /// The running session, started (or restarted, if it stopped) as needed.
+    fn session(&mut self) -> Result<&mut Session, String> {
+        if self.session.as_mut().is_some_and(|s| !s.alive()) {
+            self.session = None;
+        }
+        if self.session.is_none() {
+            if let Some(err) = &self.failed {
+                return Err(err.clone());
+            }
+            match Session::start(200, 60) {
+                Ok(s) => self.session = Some(s),
+                Err(err) => {
+                    self.failed = Some(err.clone());
+                    return Err(err);
+                }
+            }
+        }
+        Ok(self.session.as_mut().unwrap())
+    }
+}
+
+/// A document's side of Vim.
+#[derive(Default)]
+pub(super) struct VimDoc {
+    pub mode: Mode,
+    /// Waiting for more keys (an operator, `"`, the command line).
+    pub pending: bool,
+    /// Its Neovim buffer: (session generation, buffer).
+    buf: Option<(u64, i64)>,
+    tick: u64,
+    /// The text both sides last agreed on.
+    synced: Option<String>,
+    /// Where Neovim last put the cursor; the editor's cursor elsewhere
+    /// means it was moved outside Vim (a click), so Neovim's moves to it.
+    cursor: Option<usize>,
+    /// The saved state last told to Neovim (for Ctrl-G's [Modified]).
+    modified: Option<bool>,
+    /// Visual block's ranges, one per line.
+    block: Vec<Range<usize>>,
+    /// The command line, message and pending keys after this document's
+    /// last key.
+    pub screen: Screen,
+}
+
+impl VimDoc {
+    /// The `:` or `/` line split at its cursor: (prompt and text before the
+    /// cursor, text after it).
+    pub fn command_line_parts(&self) -> Option<(String, String)> {
+        let (prompt, text, pos) = self.screen.cmdline.as_ref()?;
+        let pos = (*pos).min(text.len());
+        let pos = (0..=pos).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+        Some((format!("{prompt}{}", &text[..pos]), text[pos..].to_string()))
+    }
+
+    pub fn command_line_open(&self) -> bool {
+        self.screen.cmdline.is_some()
+    }
+
+    /// Keys typed so far for an unfinished command, e.g. `2d`.
+    pub fn pending_keys(&self) -> &str {
+        &self.screen.showcmd
+    }
+}
+
+/// A GPUI keystroke in Neovim's key notation. `None` = not a Vim key
+/// (⌘S and the like), which goes through to the app as usual.
+pub(super) fn nvim_key(ks: &Keystroke) -> Option<String> {
+    let m = &ks.modifiers;
+    if m.platform || m.function {
+        return None;
+    }
+    let special = match ks.key.as_str() {
+        "escape" => Some("Esc"),
+        "enter" => Some("CR"),
+        "backspace" => Some("BS"),
+        "tab" => Some("Tab"),
+        "up" => Some("Up"),
+        "down" => Some("Down"),
+        "left" => Some("Left"),
+        "right" => Some("Right"),
+        "home" => Some("Home"),
+        "end" => Some("End"),
+        "delete" => Some("Del"),
+        "pageup" => Some("PageUp"),
+        "pagedown" => Some("PageDown"),
+        "space" if m.control => Some("Space"),
+        _ => None,
+    };
+    let mut mods = String::new();
+    if m.control {
+        mods.push_str("C-");
+    }
+    if let Some(name) = special {
+        if m.shift {
+            mods.push_str("S-");
+        }
+        if m.alt {
+            mods.push_str("M-");
+        }
+        return Some(format!("<{mods}{name}>"));
+    }
+    if m.control {
+        let mut chars = ks.key.chars();
+        let c = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        if m.shift {
+            mods.push_str("S-");
+        }
+        let c = if c == '<' { "lt".to_string() } else { c.to_ascii_lowercase().to_string() };
+        return Some(format!("<{mods}{c}>"));
+    }
+    let typed = ks.key_char.as_deref()?;
+    (!typed.is_empty()).then(|| escape(typed))
+}
+
+/// Text typed as-is: `<` must be written `<lt>`.
+fn escape(text: &str) -> String {
+    text.replace('<', "<lt>")
+}
+
+/// A key of the reading keys (in the preview) for Neovim.
+fn key_notation(key: &Key) -> String {
+    match key {
+        Key::Char(c) => escape(&c.to_string()),
+        Key::Ctrl(c) => format!("<C-{c}>"),
+        Key::Esc => "<Esc>".into(),
+        Key::Enter => "<CR>".into(),
+        Key::Backspace => "<BS>".into(),
+        Key::Up => "<Up>".into(),
+        Key::Down => "<Down>".into(),
+        Key::Left => "<Left>".into(),
+        Key::Right => "<Right>".into(),
+        Key::WordLeft => "<S-Left>".into(),
+        Key::WordRight => "<S-Right>".into(),
+        Key::Home => "<Home>".into(),
+        Key::End => "<End>".into(),
+        Key::Delete => "<Del>".into(),
+    }
+}
+
+/// Translate a GPUI keystroke for the preview's reading keys.
 pub(super) fn vim_key(ks: &Keystroke) -> Option<Key> {
     let m = &ks.modifiers;
     if m.platform || m.function {
@@ -50,51 +210,10 @@ pub(super) fn vim_key(ks: &Keystroke) -> Option<Key> {
     chars.next().is_none().then_some(Key::Char(c))
 }
 
-/// `:` and `/` history, kept between launches like Vim's viminfo.
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct History {
-    ex: Vec<String>,
-    search: Vec<String>,
-}
-
-fn history_path() -> std::path::PathBuf {
-    app_dir().join("vim_history.json")
-}
-
-fn load_history(vim: &mut Vim) {
-    if !crate::settings::Settings::load().remember_vim_history {
-        let _ = std::fs::remove_file(history_path());
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(history_path()) else { return };
-    if let Ok(h) = serde_json::from_str::<History>(&text) {
-        vim.ex_history = h.ex;
-        vim.search_history = h.search;
-    }
-}
-
-fn save_history(vim: &Vim, remember: bool) {
-    if !remember {
-        let _ = std::fs::remove_file(history_path());
-        return;
-    }
-    let h = History { ex: vim.ex_history.clone(), search: vim.search_history.clone() };
-    if let Ok(text) = serde_json::to_string(&h) {
-        let _ = std::fs::create_dir_all(app_dir());
-        let _ = crate::fsutil::write_atomic(&history_path(), text.as_bytes());
-    }
-}
-
-/// Delete the saved `:` and `/` history (Remember Vim History turned off).
+/// Delete the `:` and `/` history an earlier mscribe saved (its own Vim kept
+/// it in `vim_history.json`; Neovim keeps none between launches).
 pub(super) fn forget_saved_history() {
-    let _ = std::fs::remove_file(history_path());
-}
-
-/// A fresh engine that keeps the saved command history.
-pub(super) fn new_vim() -> Vim {
-    let mut vim = Vim::default();
-    load_history(&mut vim);
-    vim
+    let _ = std::fs::remove_file(crate::settings::app_dir().join("vim_history.json"));
 }
 
 impl DocView {
@@ -112,23 +231,53 @@ impl DocView {
             }
         });
         self.subscriptions.push(sub);
+        // The document's Neovim buffer goes with it.
+        let release = cx.on_release(|this: &mut DocView, cx: &mut App| this.drop_vim_buffer(cx));
+        self.subscriptions.push(release);
         self.apply_vim_mode(cx);
     }
 
-    /// Start Vim afresh after it was turned on or off.
+    /// Start Vim afresh: turned on or off, or a new document loaded.
     pub(super) fn reset_vim(&mut self, cx: &mut Context<Self>) {
-        self.vim = new_vim();
+        self.drop_vim_buffer(cx);
+        self.vim = VimDoc::default();
         self.vim_message = None;
-        self.vim_undo.clear();
         self.apply_vim_mode(cx);
         cx.notify();
     }
 
-    /// Forget `:` and `/` history in memory (each document has its own
-    /// Vim; the window does this for all of them).
-    pub(super) fn forget_vim_history(&mut self) {
-        self.vim.ex_history.clear();
-        self.vim.search_history.clear();
+    fn drop_vim_buffer(&mut self, cx: &mut App) {
+        let Some((generation, buf)) = self.vim.buf.take() else { return };
+        if let Some(host) = cx.try_global::<NvimHost>().is_some().then(|| cx.global_mut::<NvimHost>())
+            && let Some(s) = host.session.as_mut()
+            && s.generation == generation
+        {
+            s.delete_buffer(buf);
+        }
+    }
+
+    /// The document's file moved or was saved under a new name: Neovim's
+    /// buffer is renamed to match (Ctrl-G shows it).
+    pub(super) fn rename_vim_buffer(&mut self, path: &std::path::Path, cx: &mut App) {
+        let Some((generation, buf)) = self.vim.buf else { return };
+        if let Some(s) = cx.default_global::<NvimHost>().session.as_mut()
+            && s.generation == generation
+        {
+            s.rename_buffer(buf, Some(path));
+        }
+    }
+
+    /// The `:` and `/` history, newest last.
+    #[cfg(test)]
+    pub(super) fn vim_history_for_tests(&mut self, cx: &mut App) -> Vec<String> {
+        cx.default_global::<NvimHost>().session.as_mut().map(|s| s.history()).unwrap_or_default()
+    }
+
+    /// Forget `:` and `/` history (Remember Vim History turned off).
+    pub(super) fn forget_vim_history(&mut self, cx: &mut App) {
+        if let Some(s) = cx.try_global::<NvimHost>().is_some().then(|| cx.global_mut::<NvimHost>()).and_then(|h| h.session.as_mut()) {
+            s.forget_history();
+        }
     }
 
     /// Returns true if Vim consumed the keystroke.
@@ -136,62 +285,186 @@ impl DocView {
         if !self.settings.vim_enabled || self.file.is_none() && !self.dirty {
             return false;
         }
-        let Some(key) = vim_key(ks) else { return false };
         if self.editor.read(cx).focus_handle(cx).is_focused(window) {
-            return self.vim_engine_key(key, window, cx);
+            let Some(keys) = nvim_key(ks) else { return false };
+            return self.vim_input(&keys, window, cx);
         }
         // In the preview: Vim's reading keys.
         if self.reading_keys_active(window, cx) {
+            let Some(key) = vim_key(ks) else { return false };
             return self.reader_key(key, window, cx);
         }
         false
     }
 
-    /// Run a key through the Vim engine, on the editor's text.
-    pub(super) fn vim_engine_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let editor = self.editor.read(cx);
-        let text = editor.value();
-        let cursor = match self.vim.mode {
-            Mode::Visual | Mode::VisualLine => self.vim_head.min(text.len()),
-            _ => editor.cursor(),
-        };
-        let page_lines = editor.visible_row_range().map(|r| r.len()).filter(|n| *n > 0).unwrap_or(30);
-        let was_mode = self.vim.mode;
-        let ran_command_line = self.vim.command_line().is_some() && key == Key::Enter;
-        let out = self.vim.handle(key, &Ctx { text: &text, cursor, page_lines });
-        if ran_command_line {
-            save_history(&self.vim, self.settings.remember_vim_history);
-        }
-        if !out.handled {
-            return false;
-        }
-        if was_mode == Mode::Insert && self.vim.mode == Mode::Insert {
-            return true;
-        }
-        if history::starts_change(was_mode, self.vim.mode, out.edit.is_some()) {
-            self.vim_undo.record(&text, cursor);
-        }
+    /// A reading key that goes to Vim (`:`, Ctrl-W, Ctrl-G in the preview).
+    pub(super) fn vim_reader_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.vim_input(&key_notation(key), window, cx)
+    }
 
-        self.vim_message = out.message.map(Into::into);
-        if let Some((range, with)) = out.edit {
-            self.editor.update(cx, |e, cx| {
-                e.set_selected_range(range, cx);
-                e.replace(with, window, cx);
-            });
+    /// Send keys (Neovim's notation) to this document's buffer and show
+    /// what comes back. Returns whether Vim took them.
+    pub(super) fn vim_input(&mut self, keys: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.vim_exchange(window, cx, |s, buf, tick| s.input(buf, keys, tick))
+    }
+
+    /// ⌘V while Vim is on: the clipboard's text, as if typed.
+    pub(super) fn vim_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.vim_exchange(window, cx, |s, buf, tick| s.paste(buf, text, tick));
+    }
+
+    fn vim_exchange(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&mut Session, i64, &mut u64) -> Result<State, String>,
+    ) -> bool {
+        let (text, editor_cursor) = {
+            let e = self.editor.read(cx);
+            (e.value().to_string(), e.cursor())
+        };
+        let file = self.file.clone();
+        let dirty = self.dirty;
+        let doc = &mut self.vim;
+        let result = cx.default_global::<NvimHost>().session().and_then(|s| {
+            // This document's buffer, made (again, if Neovim restarted).
+            if doc.buf.is_none_or(|(g, _)| g != s.generation) {
+                let buf = s.create_buffer(&text, file.as_deref())?;
+                doc.buf = Some((s.generation, buf));
+                doc.tick = s.tick(buf);
+                doc.synced = Some(text.clone());
+                doc.cursor = None;
+                doc.modified = None;
+            }
+            let buf = doc.buf.unwrap().1;
+            // What changed outside Vim since the last key, unless Neovim is
+            // in the middle of a command.
+            let between_commands = !doc.pending && !doc.mode.is_typing() && !doc.mode.is_visual();
+            if between_commands || !s.is_current(buf) {
+                if doc.synced.as_deref() != Some(text.as_str()) {
+                    s.set_text(buf, &text)?;
+                    doc.tick = s.tick(buf);
+                    doc.synced = Some(text.clone());
+                }
+                let moved = doc.cursor != Some(editor_cursor);
+                let cursor = moved.then(|| nvim::line_col_of(&text, editor_cursor));
+                s.prepare(buf, cursor, (doc.modified != Some(dirty)).then_some(dirty))?;
+                doc.modified = Some(dirty);
+            }
+            let state = send(s, buf, &mut doc.tick)?;
+            doc.screen = s.screen.clone();
+            let requests = s.take_requests();
+            Ok((state, requests))
+        });
+        let (state, requests) = match result {
+            Ok(r) => r,
+            Err(err) => {
+                // Without Neovim, keys type as usual (the editor isn't
+                // read-only then).
+                self.vim_message = Some(format!("Vim isn't available: {err}").into());
+                self.apply_vim_mode(cx);
+                cx.notify();
+                return false;
+            }
+        };
+        self.show_vim_state(state, window, cx);
+        for (buf, request) in requests {
+            if self.vim.buf.is_some_and(|(_, b)| b == buf) {
+                self.run_vim_request(request, window, cx);
+            }
         }
-        if let Some(c) = out.cursor {
-            self.vim_head = c;
-            self.editor.update(cx, |e, cx| e.set_selected_range(c..c, cx));
-        }
-        if let Some(command) = out.command {
-            self.run_vim_command(command, window, cx);
-        }
-        self.apply_vim_mode(cx);
-        cx.notify();
         true
     }
 
-    /// Carry out a command from Vim (undo, :w, :q…).
+    /// Show Neovim's text, cursor, mode and selection in the editor.
+    fn show_vim_state(&mut self, state: State, window: &mut Window, cx: &mut Context<Self>) {
+        self.vim.mode = state.mode;
+        self.vim.pending = state.blocking;
+        self.vim_message = self.vim.screen.message.clone().map(|m| crate::links::display_safe(&m).into());
+        if let Some(new) = state.text {
+            let old = self.editor.read(cx).value().to_string();
+            if old != new {
+                let (range, with) = crate::vim::diff_edit(&old, &new);
+                self.editor.update(cx, |e, cx| {
+                    e.set_selected_range(range, cx);
+                    e.replace(with, window, cx);
+                });
+            }
+            self.vim.synced = Some(new);
+        }
+        if !state.blocking {
+            let text = self.editor.read(cx).value().to_string();
+            let cursor = nvim::offset_of(&text, state.cursor.0, state.cursor.1);
+            self.vim.cursor = Some(cursor);
+            self.vim_head = cursor;
+            self.vim.block.clear();
+            let regions: Vec<Range<usize>> = state
+                .visual
+                .iter()
+                .map(|&(line, start, end)| {
+                    let from = nvim::offset_of(&text, line, start);
+                    let to = match end {
+                        Some(end) => nvim::offset_of(&text, line, end).max(from),
+                        None => nvim::line_end(&text, line),
+                    };
+                    from..to
+                })
+                .collect();
+            match state.mode {
+                // One selection, so ⌘C copies it.
+                Mode::Visual | Mode::VisualLine if !regions.is_empty() => {
+                    let start = regions.first().unwrap().start;
+                    let last = regions.last().unwrap();
+                    let mut end = last.end;
+                    if state.mode == Mode::VisualLine && end < text.len() {
+                        end += 1;
+                    }
+                    let reversed = cursor <= start && end > start + 1;
+                    self.editor.update(cx, |e, cx| {
+                        e.set_selected_range_with_direction(start..end, reversed, cx);
+                        e.reveal_offset(cursor, cx);
+                    });
+                }
+                Mode::VisualBlock => {
+                    self.vim.block = regions;
+                    self.editor.update(cx, |e, cx| {
+                        e.set_selected_range(cursor..cursor, cx);
+                        e.reveal_offset(cursor, cx);
+                    });
+                }
+                _ => {
+                    self.editor.update(cx, |e, cx| {
+                        e.set_selected_range(cursor..cursor, cx);
+                        e.reveal_offset(cursor, cx);
+                    });
+                }
+            }
+        }
+        self.apply_vim_mode(cx);
+        cx.notify();
+    }
+
+    /// Carry out something Neovim asked of mscribe.
+    fn run_vim_request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        let command = match request {
+            Request::Save => Command::Save,
+            Request::Quit => Command::Quit,
+            Request::ForceQuit => Command::ForceQuit,
+            Request::SaveQuit => Command::SaveQuit,
+            Request::FocusLeft => Command::FocusSide(Side::Left),
+            Request::FocusRight => Command::FocusSide(Side::Right),
+            Request::FocusOther => Command::FocusSide(Side::Other),
+            Request::SplitRight => Command::SplitRight,
+            Request::RefusedWrite => {
+                self.vim_message = Some("mscribe writes only this document, to its own file (:w)".into());
+                cx.notify();
+                return;
+            }
+        };
+        self.run_vim_command(command, window, cx);
+    }
+
+    /// Carry out a command from Vim (:w, :q…).
     pub(super) fn run_vim_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Undo(n) => self.vim_undo_redo(true, n, window, cx),
@@ -207,12 +480,7 @@ impl DocView {
             }
             Command::FocusSide(side) => cx.emit(DocEvent::FocusSide(side)),
             Command::SplitRight => cx.emit(DocEvent::SplitRight),
-            Command::FileInfo => {
-                let name = self.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
-                let (line, col, lines) = self.cursor_line_col(cx);
-                let message = vim::file_info(name.as_deref(), self.dirty, line, col, lines);
-                self.vim_message = Some(crate::links::display_safe(&message).into());
-            }
+            Command::FileInfo => {}
         }
     }
 
@@ -221,87 +489,85 @@ impl DocView {
     /// In Visual mode, Vim's cursor is the moving end of the selection.
     pub(super) fn cursor_line_col(&self, cx: &App) -> (usize, usize, usize) {
         let e = self.editor.read(cx);
-        let visual = self.settings.vim_enabled && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let visual = self.settings.vim_enabled && self.vim.mode.is_visual();
         line_col(e.text(), if visual { self.vim_head } else { e.cursor() })
     }
 
-    /// Whether undo should go through Vim's history (Vim on, a document open).
+    /// Whether undo should go through Vim (Vim on, a document open).
     pub(super) fn vim_owns_undo(&self) -> bool {
         self.settings.vim_enabled && (self.file.is_some() || self.dirty)
     }
 
-    /// Undo or redo `count` whole changes from Vim's history. Also used for
-    /// ⌘Z and Edit → Undo while Vim is on.
+    /// ⌘Z and ⌘⇧Z (Edit › Undo, Redo) while Vim is on: Neovim's undo, from
+    /// Normal mode.
     pub(super) fn vim_undo_redo(&mut self, undo: bool, count: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (text, cursor) = {
-            let e = self.editor.read(cx);
-            (e.value().to_string(), e.cursor())
-        };
-        let snap =
-            if undo { self.vim_undo.undo(&text, cursor, count) } else { self.vim_undo.redo(&text, cursor, count) };
-        let Some(snap) = snap else {
-            self.vim_message = Some(if undo { "Already at oldest change" } else { "Already at newest change" }.into());
-            cx.notify();
+        let n = if count > 1 { count.to_string() } else { String::new() };
+        let key = if undo { "u" } else { "<C-r>" };
+        self.vim_input(&format!("<C-\\><C-n>{n}{key}"), window, cx);
+    }
+
+    /// End whatever Vim command is half-typed, and Insert or Visual mode,
+    /// as Esc would: the editor went off screen, and a half-typed command
+    /// mustn't run later, on keys typed after coming back (security review
+    /// #10). Ending them doesn't change the text.
+    pub(super) fn cancel_vim(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, buf)) = self.vim.buf else { return };
+        if !self.vim.pending && self.vim.mode == Mode::Normal {
             return;
-        };
-        // Apply only the difference, so the rest of the document and the
-        // scroll position stay put.
-        let (range, with) = vim::diff_edit(&text, &snap.text);
-        let c = vim::text::clamp_normal(&snap.text, snap.cursor);
+        }
+        if let Some(s) = cx.default_global::<NvimHost>().session.as_mut()
+            && s.generation == generation
+        {
+            let mut tick = self.vim.tick;
+            let _ = s.input(buf, "<C-\\><C-n>", &mut tick);
+        }
         self.vim.mode = Mode::Normal;
-        self.vim_head = c;
-        self.editor.update(cx, |e, cx| {
-            e.set_selected_range(range, cx);
-            e.replace(with, window, cx);
-            e.set_selected_range(c..c, cx);
-        });
+        self.vim.pending = false;
+        self.vim.screen = Screen::default();
+        self.vim.block.clear();
         self.apply_vim_mode(cx);
         cx.notify();
     }
 
-    /// Match the editor to the Vim mode: read-only outside Insert, the
-    /// Visual selection, and a block cursor in Normal mode.
+    /// Match the editor to Vim: read-only while it's on (unless Neovim
+    /// couldn't start), the Visual block, and a block cursor outside
+    /// Insert mode.
     pub(super) fn apply_vim_mode(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.settings.vim_enabled;
-        let mode = self.vim.mode;
-        self.editor.update(cx, |e, cx| e.set_readonly(enabled && mode != Mode::Insert, cx));
-        if enabled && matches!(mode, Mode::Visual | Mode::VisualLine) {
-            let text = self.editor.read(cx).value();
-            if let Some((range, reversed)) = self.vim.visual_selection(&text, self.vim_head) {
-                let head = self.vim_head;
-                self.editor.update(cx, |e, cx| {
-                    e.set_selected_range_with_direction(range, reversed, cx);
-                    // Selecting scrolls to the selection's fixed end; keep
-                    // the end that moves (Vim's cursor) in view instead.
-                    e.reveal_offset(head, cx);
-                });
-            }
-        }
+        let available = cx.try_global::<NvimHost>().is_none_or(|h| h.failed.is_none());
+        let readonly = self.settings.vim_enabled && available;
+        self.editor.update(cx, |e, cx| e.set_readonly(readonly, cx));
         self.block_cursor_at = None;
         self.sync_vim_cursor(cx);
     }
 
-    /// Draw (or clear) the Normal-mode block cursor where the editor's cursor is.
+    /// Draw (or clear) the block cursor where the editor's cursor is, and
+    /// Visual block's ranges.
     pub(super) fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
-        let want = (self.settings.vim_enabled && self.vim.mode == Mode::Normal).then(|| {
+        let on = self.settings.vim_enabled;
+        let want = (on && !self.vim.mode.is_typing() && self.vim.mode != Mode::CommandLine).then(|| {
             let text = editor.value();
-            let c = editor.cursor().min(text.len());
-            let end = vim::text::next(&text, c);
+            let c = if self.vim.mode.is_visual() { self.vim_head } else { editor.cursor() }.min(text.len());
+            let end = crate::vim::text::next(&text, c);
             // On an empty line, draw over the newline so the cursor shows.
             c..if end > c { end } else { (c + 1).min(text.len()).max(c) }
         });
-        if want == self.block_cursor_at {
+        let block = if on { self.vim.block.clone() } else { Vec::new() };
+        if want == self.block_cursor_at && block.is_empty() && self.block_drawn == 0 {
             return;
         }
         self.block_cursor_at = want.clone();
-        let color = cx.theme().caret.opacity(0.45);
-        let decorations = match want {
-            Some(range) if range.end > range.start => {
-                vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)]
-            }
-            _ => Vec::new(),
-        };
+        self.block_drawn = block.len();
+        let caret = cx.theme().caret.opacity(0.45);
+        let selection = cx.theme().selection;
+        let mut decorations: Vec<RangeDecoration> = block
+            .into_iter()
+            .filter(|r| r.end > r.start)
+            .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(selection))
+            .collect();
+        if let Some(range) = want.filter(|r| r.end > r.start) {
+            decorations.push(RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(caret));
+        }
         match &self.block_cursor {
             Some(collection) => collection.set(decorations, cx),
             None => {
@@ -323,9 +589,17 @@ impl DocView {
         if let Some((before, after)) = self.vim.command_line_parts() {
             return Some(VimStatus { mode, text: before.into(), command_line_after: Some(after.into()) });
         }
-        let pending =
-            if reading && self.vim.pending_keys().is_empty() { self.reader.pending() } else { self.vim.pending_keys() };
-        let text = self.vim_message.as_ref().map(|m| m.to_string()).unwrap_or(pending);
+        let pending = if reading && self.vim.pending_keys().is_empty() {
+            self.reader.pending()
+        } else {
+            self.vim.pending_keys().to_string()
+        };
+        let text = self
+            .vim_message
+            .as_ref()
+            .map(|m| m.to_string())
+            .or_else(|| self.vim.screen.recording.clone().filter(|_| pending.is_empty()))
+            .unwrap_or(pending);
         Some(VimStatus { mode, text: text.into(), command_line_after: None })
     }
 }
@@ -338,6 +612,7 @@ pub(super) struct VimStatus {
     /// On the command line: the part from the cursor on.
     pub command_line_after: Option<SharedString>,
 }
+
 /// The line and column (from 1; the column in characters) of byte `offset`,
 /// and the number of lines, using the rope's index rather than the text.
 pub(super) fn line_col(rope: &gpui_kit::component::input::Rope, offset: usize) -> (usize, usize, usize) {
@@ -366,5 +641,31 @@ mod line_col_tests {
         assert_eq!(line_col(&rope, x), (2, 8, 2));
         assert_eq!(line_col(&Rope::from(""), 0), (1, 1, 1));
         assert_eq!(line_col(&Rope::from("no newline"), 3).2, 1);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::nvim_key;
+    use gpui_kit::{Keystroke, Modifiers};
+
+    fn ks(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
+        Keystroke { modifiers, key: key.into(), key_char: key_char.map(Into::into) }
+    }
+
+    #[test]
+    fn keystrokes_become_neovim_keys() {
+        let none = Modifiers::default();
+        let ctrl = Modifiers { control: true, ..Default::default() };
+        let cmd = Modifiers { platform: true, ..Default::default() };
+        let shift = Modifiers { shift: true, ..Default::default() };
+        assert_eq!(nvim_key(&ks("a", Some("a"), none)).as_deref(), Some("a"));
+        assert_eq!(nvim_key(&ks(",", Some("<"), shift)).as_deref(), Some("<lt>"));
+        assert_eq!(nvim_key(&ks("escape", None, none)).as_deref(), Some("<Esc>"));
+        assert_eq!(nvim_key(&ks("v", None, ctrl)).as_deref(), Some("<C-v>"));
+        assert_eq!(nvim_key(&ks("tab", None, none)).as_deref(), Some("<Tab>"));
+        assert_eq!(nvim_key(&ks("left", None, shift)).as_deref(), Some("<S-Left>"));
+        assert_eq!(nvim_key(&ks("é", Some("é"), none)).as_deref(), Some("é"));
+        assert_eq!(nvim_key(&ks("s", Some("s"), cmd)), None, "⌘S is the app's");
     }
 }

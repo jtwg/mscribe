@@ -1,0 +1,604 @@
+//! Vim, by way of a real Neovim (`nvim --embed`), one for the whole app.
+//!
+//! Each document has its own Neovim buffer. While Vim is on, every key goes
+//! to Neovim, Insert mode included (so `.` and macros repeat typing too),
+//! and what Neovim makes of it comes back: the buffer's text, the cursor,
+//! the mode, the Visual selection, the command line and messages. The
+//! editor shows that; it stays read-only, so the two never disagree.
+//!
+//! Neovim is set up so it can't act on files or itself: writing, quitting,
+//! splitting and Ctrl-W are passed to mscribe (save goes through mscribe's
+//! save, `:q` closes the tab, as ⌘W), its window can't show another buffer
+//! (`gf`, `:e`, `:bn`), and it has no user configuration, swap file,
+//! history file or modelines.
+
+pub mod rpc;
+
+use std::time::{Duration, Instant};
+
+use rmpv::Value;
+
+use rpc::Rpc;
+
+/// Neovim's state after a key, as the editor needs it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub mode: Mode,
+    /// Waiting for more keys before it can answer (an operator, `"`, `f`…):
+    /// the rest of the state is from before.
+    pub blocking: bool,
+    /// The cursor, as a line (from 0) and a byte column.
+    pub cursor: (usize, usize),
+    /// Visual mode's selection: per line, (line, start byte, end byte
+    /// exclusive); `None` for the end means to the end of the line.
+    pub visual: Vec<(usize, usize, Option<usize>)>,
+    /// The buffer's text, when it changed.
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Normal,
+    Insert,
+    Replace,
+    Visual,
+    VisualLine,
+    VisualBlock,
+    /// Typing a `:` command or a `/` search.
+    CommandLine,
+}
+
+impl Mode {
+    pub fn from_nvim(m: &str) -> Self {
+        match m.as_bytes().first() {
+            Some(b'i') => Mode::Insert,
+            Some(b'R') => Mode::Replace,
+            Some(b'v') => Mode::Visual,
+            Some(b'V') => Mode::VisualLine,
+            Some(0x16) => Mode::VisualBlock,
+            Some(b'c') => Mode::CommandLine,
+            _ => Mode::Normal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Normal | Mode::CommandLine => "NORMAL",
+            Mode::Insert => "INSERT",
+            Mode::Replace => "REPLACE",
+            Mode::Visual => "VISUAL",
+            Mode::VisualLine => "V-LINE",
+            Mode::VisualBlock => "V-BLOCK",
+        }
+    }
+
+    pub fn is_visual(self) -> bool {
+        matches!(self, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)
+    }
+
+    /// Typing goes in at the cursor (a bar, not a block).
+    pub fn is_typing(self) -> bool {
+        matches!(self, Mode::Insert | Mode::Replace)
+    }
+}
+
+/// What Neovim asked mscribe to do (see `SETUP`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Save,
+    Quit,
+    ForceQuit,
+    SaveQuit,
+    FocusLeft,
+    FocusRight,
+    FocusOther,
+    SplitRight,
+    /// A write somewhere other than the document's own file.
+    RefusedWrite,
+}
+
+/// The command line, messages and pending keys, as Neovim last drew them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Screen {
+    /// The `:` or `/` line: its first character, its text, and the cursor
+    /// (a byte offset in the text).
+    pub cmdline: Option<(String, String, usize)>,
+    pub message: Option<String>,
+    /// Keys typed so far for an unfinished command (`2d`, `"a`).
+    pub showcmd: String,
+    /// "recording @a" while a macro is recorded.
+    pub recording: Option<String>,
+}
+
+/// One Neovim for the app.
+pub struct Session {
+    rpc: Rpc,
+    /// Bumped when Neovim is restarted: buffers from before are gone.
+    pub generation: u64,
+    pub screen: Screen,
+    requests: Vec<(i64, Request)>,
+    mode: Mode,
+    /// Whether Neovim was last left waiting for more keys.
+    blocking: bool,
+    /// The buffer keys last went to.
+    current: Option<i64>,
+}
+
+/// How long to wait for Neovim to finish with keys before taking it that
+/// it wants more (it answers in well under a millisecond otherwise).
+const SETTLE_WAIT: Duration = Duration::from_millis(15);
+
+/// Each start of Neovim gets a new generation, across restarts.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lua run once at start: options, and the hooks that pass writes, quits,
+/// splits and Ctrl-W to mscribe (as `rpcnotify(chan, "mscribe", action)`).
+const SETUP: &str = r#"
+local chan = ...
+local o = vim.o
+o.swapfile = false; o.backup = false; o.writebackup = false; o.undofile = false
+o.modeline = false; o.exrc = false; o.secure = true
+o.wrap = false; o.showcmd = true; o.ruler = false; o.more = false
+o.belloff = 'all'; o.shortmess = o.shortmess .. 'IcFsW'
+o.clipboard = ''; o.mouse = ''; o.autoread = false
+o.shiftwidth = 2; o.tabstop = 4; o.expandtab = false; o.fixendofline = false
+o.undolevels = 1000; o.hlsearch = false; o.incsearch = true
+
+local function tell(action) vim.rpcnotify(chan, 'mscribe', action, vim.api.nvim_get_current_buf()) end
+
+-- Writing the document is mscribe's save; any other write is refused.
+vim.api.nvim_create_autocmd({ 'BufWriteCmd', 'FileWriteCmd', 'FileAppendCmd' }, {
+  callback = function(a)
+    local whole = a.event == 'BufWriteCmd'
+    local own = vim.api.nvim_buf_get_name(a.buf)
+    if whole and (a.match == own or a.match == '') then tell('save') else tell('refused_write') end
+  end,
+})
+
+-- Commands that would quit Neovim, write, or split go to mscribe instead.
+local actions = {
+  w = 'save', write = 'save', up = 'save', update = 'save',
+  q = 'quit', quit = 'quit', clo = 'quit', close = 'quit',
+  ['q!'] = 'force_quit', ['quit!'] = 'force_quit', ['clo!'] = 'force_quit', ['close!'] = 'force_quit',
+  wq = 'save_quit', x = 'save_quit', xi = 'save_quit', xit = 'save_quit', exi = 'save_quit', exit = 'save_quit',
+  qa = 'quit', qall = 'quit', quita = 'quit', quitall = 'quit', cq = 'quit',
+  ['qa!'] = 'force_quit', ['qall!'] = 'force_quit', ['quitall!'] = 'force_quit',
+  wqa = 'save_quit', wqall = 'save_quit', xa = 'save_quit', xall = 'save_quit',
+  sp = 'split', split = 'split', vs = 'split', vsplit = 'split', new = 'split', vne = 'split', vnew = 'split',
+  on = 'none', only = 'none',
+}
+vim.keymap.set('c', '<CR>', function()
+  if vim.fn.getcmdtype() ~= ':' then return '<CR>' end
+  local line = vim.trim(vim.fn.getcmdline())
+  local key = line:gsub('^(%a+!?)%s*$', '%1')
+  local bang_save = line:match('^(%a+)!$')
+  local action = actions[key] or (bang_save and actions[bang_save] == 'save' and 'save') or nil
+  if not action then return '<CR>' end
+  vim.fn.histadd(':', line)
+  if action ~= 'none' then vim.schedule(function() tell(action) end) end
+  return '<C-u><C-c>'
+end, { expr = true })
+
+for lhs, action in pairs({ ZZ = 'save_quit', ZQ = 'force_quit' }) do
+  vim.keymap.set('n', lhs, function() tell(action) end)
+end
+for _, k in ipairs({ 'h', '<C-h>', '<Left>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('focus_left') end) end
+for _, k in ipairs({ 'l', '<C-l>', '<Right>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('focus_right') end) end
+for _, k in ipairs({ 'w', 'W', 'p', '<C-w>', '<C-p>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('focus_other') end) end
+for _, k in ipairs({ 'v', '<C-v>', 's', '<C-s>', 'n', '<C-n>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('split') end) end
+
+-- Show buffer `buf` in the one window, which can't then switch to another.
+function _G.mscribe_show(buf)
+  if #vim.api.nvim_list_tabpages() > 1 then vim.cmd('silent! tabonly!') end
+  if #vim.api.nvim_list_wins() > 1 then vim.cmd('silent! only!') end
+  local win = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_buf(win) ~= buf then
+    vim.wo[win].winfixbuf = false
+    vim.api.nvim_win_set_buf(win, buf)
+  end
+  vim.wo[win].winfixbuf = true
+  vim.wo[win].wrap = false
+end
+
+-- The state after a key: changedtick, cursor, mode and Visual regions.
+function _G.mscribe_state(buf)
+  mscribe_show(buf)
+  local cur = vim.api.nvim_win_get_cursor(0)
+  local mode = vim.api.nvim_get_mode().mode
+  local regions = {}
+  local m = mode:sub(1, 1)
+  if m == 'v' or m == 'V' or m == '\22' then
+    local ok, list = pcall(vim.fn.getregionpos, vim.fn.getpos('v'), vim.fn.getpos('.'), { type = m, eol = true })
+    if ok then
+      for _, r in ipairs(list) do
+        -- [line, start col, end col] from 1; end col 0 or past the end = to the line's end.
+        table.insert(regions, { r[1][2], r[1][3], r[2][3] })
+      end
+    end
+  end
+  return { vim.api.nvim_buf_get_changedtick(buf), cur[1], cur[2], mode, regions }
+end
+"#;
+
+impl Session {
+    pub fn start(width: u64, height: u64) -> Result<Self, String> {
+        let mut rpc = Rpc::start()?;
+        let info = rpc.call("nvim_get_api_info", vec![])?;
+        let chan = info.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::from(0));
+        // Attach as a UI that draws its own command line and messages, so
+        // Neovim sends them as events instead of drawing them on a screen.
+        let opts = Value::Map(vec![
+            ("ext_linegrid".into(), true.into()),
+            ("ext_cmdline".into(), true.into()),
+            ("ext_messages".into(), true.into()),
+            ("ext_popupmenu".into(), true.into()),
+            ("ext_tabline".into(), true.into()),
+        ]);
+        rpc.call("nvim_ui_attach", vec![width.max(20).into(), height.max(5).into(), opts])?;
+        rpc.lua(SETUP, vec![chan])?;
+        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let mut session = Self {
+            rpc,
+            generation,
+            screen: Screen::default(),
+            requests: Vec::new(),
+            mode: Mode::Normal,
+            blocking: false,
+            current: None,
+        };
+        session.drain(Duration::ZERO);
+        Ok(session)
+    }
+
+    pub fn alive(&mut self) -> bool {
+        self.rpc.alive()
+    }
+
+    /// A new buffer holding `text`, for a document at `file` (named so
+    /// Ctrl-G shows it; writes go to mscribe all the same).
+    pub fn create_buffer(&mut self, text: &str, file: Option<&std::path::Path>) -> Result<i64, String> {
+        let buf = self.rpc.call("nvim_create_buf", vec![true.into(), false.into()])?;
+        let id = buf.as_i64().or_else(|| ext_handle(&buf)).ok_or("no buffer")?;
+        let name = file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        self.rpc.lua(
+            "local b, name = ...
+             vim.bo[b].buftype = 'acwrite'; vim.bo[b].swapfile = false; vim.bo[b].undolevels = 1000
+             if name ~= '' then pcall(vim.api.nvim_buf_set_name, b, name) end",
+            vec![buffer(id), name.into()],
+        )?;
+        self.set_text(id, text)?;
+        Ok(id)
+    }
+
+    pub fn delete_buffer(&mut self, buf: i64) {
+        let _ = self.rpc.call("nvim_buf_delete", vec![buffer(buf), Value::Map(vec![("force".into(), true.into())])]);
+    }
+
+    pub fn rename_buffer(&mut self, buf: i64, file: Option<&std::path::Path>) {
+        let name = file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let _ = self.rpc.lua("pcall(vim.api.nvim_buf_set_name, ...)", vec![buffer(buf), name.into()]);
+    }
+
+    /// Replace the buffer's text (changed outside Vim: loaded, reloaded
+    /// from disk, Find and Replace). Undoable in Neovim, as one change.
+    pub fn set_text(&mut self, buf: i64, text: &str) -> Result<(), String> {
+        let (lines, eol) = to_lines(text);
+        self.rpc.lua(
+            "local b, lines, eol = ...
+             vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+             vim.bo[b].endofline = eol",
+            vec![buffer(buf), Value::Array(lines.into_iter().map(Value::from).collect()), eol.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether keys last went to buffer `buf`.
+    pub fn is_current(&self, buf: i64) -> bool {
+        self.current == Some(buf)
+    }
+
+    /// The `:` and `/` history together.
+    #[cfg(test)]
+    pub fn history(&mut self) -> Vec<String> {
+        let v = self.rpc.lua(
+            "local all = {}
+             for _, kind in ipairs({ ':', '/' }) do
+               for i = 1, vim.fn.histnr(kind) do
+                 local e = vim.fn.histget(kind, i)
+                 if e ~= '' then table.insert(all, e) end
+               end
+             end
+             return all",
+            vec![],
+        );
+        v.ok().and_then(|v| v.as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect())).unwrap_or_default()
+    }
+
+    /// Clear the `:` and `/` history.
+    pub fn forget_history(&mut self) {
+        let _ = self.rpc.lua("vim.fn.histdel(':'); vim.fn.histdel('/')", vec![]);
+    }
+
+    /// Ready buffer `buf` for keys. Neovim has one mode for all buffers, so
+    /// moving to another document first ends whatever the last one was in
+    /// the middle of (Insert mode, a half-typed command), as leaving a
+    /// window in Vim would. Then put the cursor at `line` (from 0), byte
+    /// `col`, and mark the buffer saved or not.
+    pub fn prepare(&mut self, buf: i64, cursor: Option<(usize, usize)>, modified: Option<bool>) -> Result<(), String> {
+        if self.current != Some(buf) && (self.blocking || self.mode != Mode::Normal) {
+            self.rpc.call("nvim_input", vec!["<C-\\><C-n>".into()])?;
+            self.settle();
+            self.screen = Screen::default();
+            self.mode = Mode::Normal;
+            self.blocking = false;
+        }
+        self.current = Some(buf);
+        let (line, col) = cursor.map_or((0, 0), |(l, c)| (l + 1, c));
+        self.rpc.lua(
+            "local b, line, col, modified = ...
+             mscribe_show(b)
+             if line > 0 then pcall(vim.api.nvim_win_set_cursor, 0, { line, col }) end
+             if modified ~= nil then vim.bo[b].modified = modified end",
+            vec![buffer(buf), line.into(), col.into(), modified.map_or(Value::Nil, Value::from)],
+        )?;
+        Ok(())
+    }
+
+    /// Type `keys` (Neovim's notation: `<Esc>`, `<C-v>`, `<lt>`) into
+    /// buffer `buf`, then read back what changed. `tick` is the changedtick
+    /// last seen; the text comes back only if it moved on.
+    pub fn input(&mut self, buf: i64, keys: &str, tick: &mut u64) -> Result<State, String> {
+        self.screen.message = None;
+        self.rpc.call("nvim_input", vec![keys.into()])?;
+        self.settle();
+        self.read_state(buf, tick)
+    }
+
+    /// Wait until Neovim has dealt with the keys just sent. `nvim_input`
+    /// doesn't wait, and the fast `nvim_get_mode` can answer before the
+    /// keys are handled; an ordinary request is queued behind them. If it
+    /// isn't answered soon, Neovim is waiting for more keys (after `d`,
+    /// say), which `nvim_get_mode` then reports.
+    fn settle(&mut self) {
+        let done = self.rpc.call_within("nvim_eval", vec!["0".into()], SETTLE_WAIT).is_ok();
+        // Its drawing (the command line, messages) comes just before.
+        self.drain(if done { Duration::ZERO } else { Duration::from_millis(5) });
+    }
+
+    /// Paste `text` as if typed, in any mode (⌘V).
+    pub fn paste(&mut self, buf: i64, text: &str, tick: &mut u64) -> Result<State, String> {
+        self.screen.message = None;
+        self.rpc.call("nvim_paste", vec![text.into(), true.into(), (-1).into()])?;
+        self.settle();
+        self.read_state(buf, tick)
+    }
+
+    fn read_state(&mut self, buf: i64, tick: &mut u64) -> Result<State, String> {
+        let mode = self.rpc.call("nvim_get_mode", vec![])?;
+        let get = |k: &str| mode.as_map().and_then(|m| m.iter().find(|(key, _)| key.as_str() == Some(k)).map(|e| e.1.clone()));
+        let name = get("mode").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let blocking = get("blocking").and_then(|v| v.as_bool()).unwrap_or(false);
+        self.mode = Mode::from_nvim(&name);
+        // "no…": an operator waiting for its motion (Neovim still answers
+        // requests then, so it isn't "blocking").
+        self.blocking = blocking || self.mode == Mode::CommandLine || name.starts_with("no");
+        if self.blocking {
+            return Ok(State { mode: self.mode, blocking: true, ..State::default() });
+        }
+        let s = self.rpc.lua("return mscribe_state(...)", vec![buffer(buf)])?;
+        let a = s.as_array().ok_or("bad state")?;
+        let new_tick = a.first().and_then(Value::as_u64).unwrap_or(0);
+        let line = a.get(1).and_then(Value::as_u64).unwrap_or(1).saturating_sub(1) as usize;
+        let col = a.get(2).and_then(Value::as_u64).unwrap_or(0) as usize;
+        let mode = Mode::from_nvim(a.get(3).and_then(Value::as_str).unwrap_or("n"));
+        let visual = a
+            .get(4)
+            .and_then(Value::as_array)
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| {
+                        let r = r.as_array()?;
+                        let l = r.first()?.as_u64()?.saturating_sub(1) as usize;
+                        let c1 = r.get(1)?.as_u64()?.saturating_sub(1) as usize;
+                        let c2 = r.get(2)?.as_u64()?;
+                        Some((l, c1, (c2 > 0 && c2 < i32::MAX as u64).then_some(c2 as usize)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let text = if new_tick != *tick {
+            *tick = new_tick;
+            Some(self.text(buf)?)
+        } else {
+            None
+        };
+        self.mode = mode;
+        self.drain(Duration::ZERO);
+        Ok(State { mode, blocking: false, cursor: (line, col), visual, text })
+    }
+
+    /// The buffer's whole text.
+    pub fn text(&mut self, buf: i64) -> Result<String, String> {
+        let v = self.rpc.lua(
+            "local b = ...
+             return { vim.api.nvim_buf_get_lines(b, 0, -1, false), vim.bo[b].endofline }",
+            vec![buffer(buf)],
+        )?;
+        let a = v.as_array().ok_or("bad lines")?;
+        let lines: Vec<&str> =
+            a.first().and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let eol = a.get(1).and_then(Value::as_bool).unwrap_or(false);
+        Ok(from_lines(&lines, eol))
+    }
+
+    /// The changedtick of `buf`, to compare with later.
+    pub fn tick(&mut self, buf: i64) -> u64 {
+        self.rpc.call("nvim_buf_get_changedtick", vec![buffer(buf)]).ok().and_then(|v| v.as_u64()).unwrap_or(0)
+    }
+
+    /// What Neovim asked of mscribe since last time, with the buffer it
+    /// was in.
+    pub fn take_requests(&mut self) -> Vec<(i64, Request)> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Handle notifications: wait up to `wait` for a `flush` (Neovim done
+    /// drawing), then take whatever else has arrived.
+    fn drain(&mut self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        let mut flushed = wait.is_zero();
+        loop {
+            let next = if flushed {
+                self.rpc.notifications.try_recv().ok()
+            } else {
+                self.rpc.notifications.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
+            };
+            let Some((name, args)) = next else { break };
+            match name.as_str() {
+                "redraw" => {
+                    for batch in &args {
+                        let Some(b) = batch.as_array() else { continue };
+                        let Some(event) = b.first().and_then(Value::as_str) else { continue };
+                        if event == "flush" {
+                            flushed = true;
+                        }
+                        for call in &b[1..] {
+                            self.redraw(event, call.as_array().map(Vec::as_slice).unwrap_or(&[]));
+                        }
+                    }
+                }
+                "mscribe" => {
+                    let action = args.first().and_then(Value::as_str).unwrap_or("");
+                    let buf = args.get(1).and_then(|v| v.as_i64().or_else(|| ext_handle(v))).unwrap_or(0);
+                    let request = match action {
+                        "save" => Request::Save,
+                        "quit" => Request::Quit,
+                        "force_quit" => Request::ForceQuit,
+                        "save_quit" => Request::SaveQuit,
+                        "focus_left" => Request::FocusLeft,
+                        "focus_right" => Request::FocusRight,
+                        "focus_other" => Request::FocusOther,
+                        "split" => Request::SplitRight,
+                        "refused_write" => Request::RefusedWrite,
+                        _ => continue,
+                    };
+                    self.requests.push((buf, request));
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline && !flushed {
+                break;
+            }
+        }
+    }
+
+    /// One `redraw` event: only the command line, messages and showcmd
+    /// matter (the text and cursor are read from the buffer).
+    fn redraw(&mut self, event: &str, args: &[Value]) {
+        match event {
+            "cmdline_show" => {
+                let text = chunks_text(args.first());
+                let pos = args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
+                let first = args.get(2).and_then(Value::as_str).unwrap_or("").to_string();
+                let prompt = args.get(3).and_then(Value::as_str).unwrap_or("").to_string();
+                self.screen.cmdline = Some((format!("{first}{prompt}"), text, pos));
+            }
+            "cmdline_pos" => {
+                if let Some((_, _, pos)) = self.screen.cmdline.as_mut() {
+                    *pos = args.first().and_then(Value::as_u64).unwrap_or(0) as usize;
+                }
+            }
+            "cmdline_hide" => self.screen.cmdline = None,
+            "msg_show" => {
+                let kind = args.first().and_then(Value::as_str).unwrap_or("");
+                let text = chunks_text(args.get(1));
+                if kind != "return_prompt" && !text.trim().is_empty() {
+                    self.screen.message = Some(text.trim().to_string());
+                }
+            }
+            "msg_clear" => self.screen.message = None,
+            "msg_showcmd" => self.screen.showcmd = chunks_text(args.first()),
+            "msg_showmode" => {
+                let text = chunks_text(args.first());
+                self.screen.recording = text.find("recording").map(|i| text[i..].trim().to_string());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A buffer handle, as the API takes it.
+fn buffer(id: i64) -> Value {
+    Value::from(id)
+}
+
+/// A handle sent as msgpack EXT (Buffer, Window): its number.
+fn ext_handle(v: &Value) -> Option<i64> {
+    let Value::Ext(_, bytes) = v else { return None };
+    rmpv::decode::read_value(&mut &bytes[..]).ok()?.as_i64()
+}
+
+/// Text chunks `[[attr, "text"], …]` joined.
+fn chunks_text(v: Option<&Value>) -> String {
+    v.and_then(Value::as_array)
+        .map(|chunks| {
+            chunks
+                .iter()
+                .filter_map(|c| c.as_array().and_then(|c| c.get(1)).and_then(Value::as_str))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+/// Text as Neovim's lines, and whether it ends with a newline.
+pub fn to_lines(text: &str) -> (Vec<String>, bool) {
+    let eol = text.ends_with('\n');
+    let body = if eol { &text[..text.len() - 1] } else { text };
+    (body.split('\n').map(str::to_string).collect(), eol)
+}
+
+pub fn from_lines(lines: &[&str], eol: bool) -> String {
+    let mut text = lines.join("\n");
+    if eol {
+        text.push('\n');
+    }
+    text
+}
+
+/// The byte offset in `text` of `line` (from 0), byte `col`, kept inside
+/// the line and on a character boundary.
+pub fn offset_of(text: &str, line: usize, col: usize) -> usize {
+    let start = line_start(text, line);
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let mut at = (start + col).min(end);
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// (line from 0, byte column) of `offset`.
+pub fn line_col_of(text: &str, offset: usize) -> (usize, usize) {
+    let offset = offset.min(text.len());
+    let before = &text[..offset];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    (line, offset - start)
+}
+
+fn line_start(text: &str, line: usize) -> usize {
+    if line == 0 {
+        return 0;
+    }
+    text.match_indices('\n').nth(line - 1).map_or(text.len(), |(i, _)| i + 1)
+}
+
+/// The end of `line`'s text (before its newline).
+pub fn line_end(text: &str, line: usize) -> usize {
+    let start = line_start(text, line);
+    text[start..].find('\n').map_or(text.len(), |i| start + i)
+}
+
+#[cfg(test)]
+mod tests;

@@ -527,7 +527,7 @@ impl MainWindow {
         self.share(window, cx);
         if !on {
             for doc in self.all_docs().cloned().collect::<Vec<_>>() {
-                doc.update(cx, |d, _| d.forget_vim_history());
+                doc.update(cx, |d, cx| d.forget_vim_history(cx));
             }
             vim_adapter::forget_saved_history();
         }

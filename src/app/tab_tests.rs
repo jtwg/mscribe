@@ -67,18 +67,25 @@ fn vim_quit_closes_only_its_tab(cx: &mut TestAppContext) {
     }
 }
 
-/// Security review #3: turning history off forgets it in every document.
+/// Security review #3: turning history off forgets the `:` and `/`
+/// history (Neovim's, shared by every document).
 #[gpui_kit::test]
-fn history_off_forgets_every_document(cx: &mut TestAppContext) {
+fn history_off_forgets_the_history(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
     let (view, cx) = window(cx);
-    let first = front(&view, cx);
-    first.update(cx, |d, _| d.vim.ex_history.push("s/secret/x/".into()));
-    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
-    let second = front(&view, cx);
-    second.update(cx, |d, _| d.vim.search_history.push("password".into()));
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    type_unsaved(&view, "secret text", cx);
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.vim_input(":s/secret/x/<CR>", window, cx);
+        d.vim_input("/password<CR>", window, cx);
+    });
+    let history = |cx: &mut VisualTestContext| doc.update(cx, |d, cx| d.vim_history_for_tests(cx));
+    assert!(history(cx).contains(&"s/secret/x/".to_string()));
     view.update_in(cx, |this, window, cx| this.set_remember_vim_history(false, window, cx));
-    first.read_with(cx, |d, _| assert!(d.vim.ex_history.is_empty(), "the background tab's history is gone too"));
-    second.read_with(cx, |d, _| assert!(d.vim.search_history.is_empty()));
+    assert_eq!(history(cx), Vec::<String>::new(), "both histories are empty");
 }
 
 /// Security review #4: leaving a document cancels a save prompt's review
@@ -269,7 +276,11 @@ fn moving_between_sides(cx: &mut TestAppContext) {
 /// `:` reaches Vim's command line; and other keys never change text.
 #[gpui_kit::test]
 fn vim_reading_keys(cx: &mut TestAppContext) {
-    use crate::vim::{Key, Mode};
+    use crate::nvim::Mode;
+    use crate::vim::Key;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
     let dir = temp_dir("reading");
     let file = dir.join("doc.md");
     std::fs::write(&file, "# Title\n\nSome text.\n").unwrap();
@@ -289,7 +300,7 @@ fn vim_reading_keys(cx: &mut TestAppContext) {
         assert_eq!(d.editor.read(cx).value().as_ref(), "# Title\n\nSome text.\n", "nothing changed");
         assert!(!d.dirty);
         d.reader_key(Key::Char(':'), window, cx);
-        assert!(d.vim.command_line().is_some(), ": opens Vim's command line");
+        assert!(d.vim.command_line_open(), ": opens Vim's command line");
         d.reader_key(Key::Esc, window, cx);
         d.reader_key(Key::Char('i'), window, cx);
         assert_eq!(d.settings.layout, Layout::Edit, "i goes to the Edit view");
@@ -303,6 +314,9 @@ fn vim_reading_keys(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn half_typed_vim_commands_dont_survive_the_preview(cx: &mut TestAppContext) {
     use crate::vim::Key;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
     let dir = temp_dir("pending");
     let file = dir.join("doc.md");
     std::fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
@@ -313,12 +327,12 @@ fn half_typed_vim_commands_dont_survive_the_preview(cx: &mut TestAppContext) {
     let doc = front(&view, cx);
     doc.update_in(cx, |d, window, cx| {
         d.set_layout(Layout::Edit, cx);
-        d.vim_engine_key(Key::Char('d'), window, cx);
+        d.vim_input("d", window, cx);
         assert_eq!(d.vim.pending_keys(), "d");
         d.set_layout(Layout::Read, cx);
         d.reader_key(Key::Char('i'), window, cx);
-        d.vim_engine_key(Key::Esc, window, cx);
-        d.vim_engine_key(Key::Char('j'), window, cx);
+        d.vim_input("<Esc>", window, cx);
+        d.vim_input("j", window, cx);
         assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\nthree\nfour\n", "nothing deleted");
     });
     std::fs::remove_dir_all(&dir).unwrap();
