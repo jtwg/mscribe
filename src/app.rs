@@ -371,19 +371,35 @@ impl MainWindow {
 
     // ---- Files -----------------------------------------------------------
 
+    /// File › Open… (⌘O): files and folders. Folders join the sidebar;
+    /// the first file opens here, any others in tabs of their own.
     fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
-            multiple: false,
+            directories: true,
+            multiple: true,
             prompt: Some("Open".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = rx.await else { return };
-            let Some(path) = paths.pop() else { return };
-            this.update_in(cx, |this, window, cx| this.open_path(path, window, cx)).ok();
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| this.open_chosen(paths, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// Open what was chosen in the Open panel.
+    pub(super) fn open_chosen(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+        if !folders.is_empty() {
+            self.add_folder_paths(folders, cx);
+        }
+        for (ix, file) in files.into_iter().enumerate() {
+            if ix == 0 {
+                self.open_path(file, window, cx);
+            } else {
+                self.open_in_new_tab(file, window, cx);
+            }
+        }
     }
 
     // ---- Changes on disk -------------------------------------------------

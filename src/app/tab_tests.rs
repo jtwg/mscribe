@@ -583,3 +583,21 @@ fn a_documents_kind_follows_its_name(cx: &mut TestAppContext) {
     assert!(draft.read_with(cx, |d, _| !d.plain_text), "saved as draft.md it's Markdown");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The Open panel takes files and folders: the first file opens here, the
+/// others in tabs of their own.
+#[gpui_kit::test]
+fn open_takes_several_files(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let dir = temp_dir("open-chosen");
+    let (a, b) = (dir.join("a.md"), dir.join("b.txt"));
+    std::fs::write(&a, "a").unwrap();
+    std::fs::write(&b, "b").unwrap();
+    let chosen = vec![a.clone(), b.clone()];
+    view.update_in(cx, move |this, window, cx| this.open_chosen(chosen, window, cx));
+    assert_eq!(tab_counts(&view, cx), vec![2], "the blank tab took the first file");
+    let files: Vec<_> =
+        view.read_with(cx, |this, cx| this.groups[0].tabs.iter().map(|d| d.read(cx).file.clone()).collect());
+    assert_eq!(files, vec![Some(a), Some(b)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

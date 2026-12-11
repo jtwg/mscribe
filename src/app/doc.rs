@@ -20,7 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    AddFolder, DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
+    DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
     file_language, find, review, scroll_sync,
 };
 use crate::disk::{self, DiskAction};
@@ -1024,23 +1024,13 @@ impl DocView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Pick a file in the sidebar, open one with ⌘O, or open a folder with ⇧⌘O."),
+                    .child("Pick a file in the sidebar, or open a file or folder with ⌘O."),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("welcome-add")
-                            .label("Open Folder…")
-                            .primary()
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)),
-                    )
-                    .child(
-                        Button::new("welcome-open")
-                            .label("Open File…")
-                            .outline()
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFile), cx)),
-                    ),
+                Button::new("welcome-open")
+                    .label("Open…")
+                    .primary()
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFile), cx)),
             )
     }
 }
