@@ -226,7 +226,9 @@ o.modeline = false; o.exrc = false; o.secure = true
 o.wrap = false; o.showcmd = true; o.ruler = false; o.more = false
 o.belloff = 'all'; o.shortmess = o.shortmess .. 'IcFsW'
 o.mouse = ''; o.autoread = false
-o.shiftwidth = 2; o.tabstop = 4; o.expandtab = false; o.fixendofline = false
+-- Tabs as the editor has them: stops 2 columns apart, and the Tab key
+-- types spaces (Ctrl-V Tab, a tab).
+o.shiftwidth = 2; o.tabstop = 2; o.softtabstop = 0; o.expandtab = true; o.fixendofline = false
 o.undolevels = 1000; o.hlsearch = false; o.incsearch = true
 -- The window is the whole screen, sized to the lines the editor shows (no
 -- status line or command line rows), and scrolls only when it must, as
