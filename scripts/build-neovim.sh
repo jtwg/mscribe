@@ -35,42 +35,69 @@ echo "$SHA256  $DIR/$FILE" | shasum -a 256 -c - >/dev/null || {
 # spaces in it.
 WORK=$(mktemp -d -t mscribe-neovim)
 trap 'rm -rf "$WORK"' EXIT
-SRC=$WORK/neovim-$VERSION
 rm -rf "$DIR/nvim"
-tar -xzf "$DIR/$FILE" -C "$WORK"
+LOG="$ROOT/$DIR/build.log"
+: >"$LOG"
 
-# mscribe's changes (vendor/neovim-patches/README.md).
-rm -rf "$SRC/src/xdiff"
-mkdir "$SRC/src/xdiff"
-cp vendor/neovim-patches/xdiff/xdiff.h vendor/neovim-patches/xdiff/xdiff_stub.c "$SRC/src/xdiff/"
-grep -q '^set(NVIM_VERSION_PRERELEASE "")' "$SRC/CMakeLists.txt" || {
-    echo "Error: Neovim's version line has changed; update this script." >&2
+# Build for one architecture (arm64, x86_64) into $WORK/nvim-ARCH, from
+# its own copy of the source.
+build() {
+    local arch=$1
+    local src="$WORK/$arch/neovim-$VERSION"
+    mkdir -p "$WORK/$arch"
+    tar -xzf "$DIR/$FILE" -C "$WORK/$arch"
+
+    # mscribe's changes (vendor/neovim-patches/README.md).
+    rm -rf "$src/src/xdiff"
+    mkdir "$src/src/xdiff"
+    cp vendor/neovim-patches/xdiff/xdiff.h vendor/neovim-patches/xdiff/xdiff_stub.c "$src/src/xdiff/"
+    grep -q '^set(NVIM_VERSION_PRERELEASE "")' "$src/CMakeLists.txt" || {
+        echo "Error: Neovim's version line has changed; update this script." >&2
+        exit 1
+    }
+    sed -i '' 's/^set(NVIM_VERSION_PRERELEASE "")/set(NVIM_VERSION_PRERELEASE "-mscribe")/' "$src/CMakeLists.txt"
+
+    # Each architecture built on it (Intel under Rosetta), as its build
+    # runs what it builds; the architecture set throughout, as an Intel
+    # CMake otherwise builds the dependencies for Intel.
+    local flags="-DCMAKE_OSX_ARCHITECTURES=$arch -DCMAKE_SYSTEM_PROCESSOR=$arch -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
+    echo "Building Neovim $VERSION for $arch (a few minutes; log in $DIR/build.log)"
+    (
+        cd "$src"
+        # TARGET_FLAGS for LuaJIT, whose own makefile otherwise builds for
+        # the Mac's architecture.
+        export MACOSX_DEPLOYMENT_TARGET=12.0 CMAKE_OSX_ARCHITECTURES=$arch TARGET_FLAGS="-arch $arch"
+        arch -$arch make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX="$WORK/nvim-$arch" \
+            CMAKE_EXTRA_FLAGS="-DENABLE_UNIBILIUM=OFF -DENABLE_LIBINTL=OFF $flags" \
+            DEPS_CMAKE_FLAGS="-DUSE_BUNDLED_UNIBILIUM=OFF -DUSE_BUNDLED_GETTEXT=OFF -DUSE_BUNDLED_LIBICONV=OFF $flags"
+        arch -$arch make install
+    ) >>"$LOG" 2>&1 || { echo "Error: the $arch build failed; see $DIR/build.log" >&2; exit 1; }
+}
+
+# For Apple silicon and Intel Macs, as mscribe is, on the oldest macOS it
+# runs on; Intel needs Rosetta (softwareupdate --install-rosetta).
+build arm64
+build x86_64
+
+# One program for both; the runtime files are the same.
+cp -R "$WORK/nvim-arm64" "$DIR/nvim"
+lipo -create -output "$DIR/nvim/bin/nvim" "$WORK/nvim-arm64/bin/nvim" "$WORK/nvim-x86_64/bin/nvim"
+diff -rq "$WORK/nvim-arm64/share" "$WORK/nvim-x86_64/share" >/dev/null || {
+    echo "Error: the two builds' runtime files differ." >&2
     exit 1
 }
-sed -i '' 's/^set(NVIM_VERSION_PRERELEASE "")/set(NVIM_VERSION_PRERELEASE "-mscribe")/' "$SRC/CMakeLists.txt"
 
-# For Apple silicon, even with an Intel CMake (whose dependency builds
-# otherwise come out Intel), on the oldest macOS mscribe runs on.
-export MACOSX_DEPLOYMENT_TARGET=12.0 CMAKE_OSX_ARCHITECTURES=arm64
-ARCH="-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
-LOG="$ROOT/$DIR/build.log"
-echo "Building Neovim $VERSION (a few minutes; log in $DIR/build.log)"
-(
-    cd "$SRC"
-    arch -arm64 make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX="$WORK/nvim" \
-        CMAKE_EXTRA_FLAGS="-DENABLE_UNIBILIUM=OFF -DENABLE_LIBINTL=OFF $ARCH" \
-        DEPS_CMAKE_FLAGS="-DUSE_BUNDLED_UNIBILIUM=OFF -DUSE_BUNDLED_GETTEXT=OFF -DUSE_BUNDLED_LIBICONV=OFF $ARCH"
-    arch -arm64 make install
-) >"$LOG" 2>&1 || { echo "Error: the build failed; see $DIR/build.log" >&2; exit 1; }
-
-cp -R "$WORK/nvim" "$DIR/nvim"
-
-# Check the result: Apple silicon, no LGPL code, and it says it's ours.
+# Check the result: both architectures, no LGPL code, and it says it's ours.
 NVIM="$DIR/nvim/bin/nvim"
-[ "$(lipo -archs "$NVIM")" = arm64 ] || { echo "Error: $NVIM isn't for Apple silicon." >&2; exit 1; }
-if nm "$NVIM" | grep -qE ' _(unibi_|xdl_(prepare|emit|do_|merge|recs))'; then
-    echo "Error: $NVIM still has unibilium or xdiff in it." >&2
-    exit 1
-fi
-"$NVIM" --version | head -1 | grep -q "v$VERSION-mscribe" || { echo "Error: $NVIM's version isn't marked as mscribe's." >&2; exit 1; }
-echo "Neovim v$VERSION-mscribe is in $DIR/nvim"
+[ "$(lipo -archs "$NVIM")" = "x86_64 arm64" ] || { echo "Error: $NVIM isn't for both Apple silicon and Intel." >&2; exit 1; }
+for arch in arm64 x86_64; do
+    if nm -arch $arch "$NVIM" | grep -qE ' _(unibi_|xdl_(prepare|emit|do_|merge|recs))'; then
+        echo "Error: $NVIM ($arch) still has unibilium or xdiff in it." >&2
+        exit 1
+    fi
+    arch -$arch "$NVIM" --version | head -1 | grep -q "v$VERSION-mscribe" || {
+        echo "Error: $NVIM ($arch) doesn't run, or isn't marked as mscribe's." >&2
+        exit 1
+    }
+done
+echo "Neovim v$VERSION-mscribe (Apple silicon and Intel) is in $DIR/nvim"

@@ -334,7 +334,8 @@ end
 impl Session {
     pub fn start(width: u64, height: u64) -> Result<Self, String> {
         let mut rpc = Rpc::start()?;
-        let info = rpc.call("nvim_get_api_info", vec![])?;
+        // Its first answer can be slow: a cold start, on a slow Mac.
+        let info = rpc.call_within("nvim_get_api_info", vec![], Duration::from_secs(10))?;
         let chan = info.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::from(0));
         // Attach as a UI that draws its own command line and messages, so
         // Neovim sends them as events instead of drawing them on a screen.
