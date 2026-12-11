@@ -335,6 +335,7 @@ impl DocView {
         let dirty = self.dirty;
         let view = self.editor_view(cx);
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        let use_clipboard = self.settings.vim_clipboard;
         let doc = &mut self.vim;
         let result = cx.default_global::<NvimHost>().session().and_then(|s| {
             // This document's buffer, made (again, if Neovim restarted).
@@ -366,6 +367,7 @@ impl DocView {
                     doc.view = new_view;
                 }
             }
+            s.use_clipboard(use_clipboard)?;
             if let Some(text) = &clipboard {
                 s.set_clipboard(text)?;
             }

@@ -186,6 +186,7 @@ fn the_view_follows_the_editor() {
 #[test]
 fn the_plus_and_star_registers_are_the_clipboard() {
     let Some(mut s) = session() else { return };
+    s.use_clipboard(true).unwrap();
     let buf = s.create_buffer("one two\nthree", None).unwrap();
     s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
     let mut tick = s.tick(buf);
@@ -213,10 +214,12 @@ fn the_plus_and_star_registers_are_the_clipboard() {
     s.delete_buffer(buf);
 }
 
-/// Plain `p` pastes what's on the clipboard, even after a yank in Vim.
+/// Plain `p` pastes what's on the clipboard, even after a yank in Vim;
+/// with the setting off, plain yanks stay in Neovim.
 #[test]
 fn plain_put_pastes_the_clipboard() {
     let Some(mut s) = session() else { return };
+    s.use_clipboard(true).unwrap();
     let buf = s.create_buffer("one", None).unwrap();
     s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
     let mut tick = s.tick(buf);
@@ -226,5 +229,10 @@ fn plain_put_pastes_the_clipboard() {
     s.set_clipboard("two").unwrap();
     s.input(buf, "$p", &mut tick).unwrap();
     assert_eq!(s.text(buf).unwrap(), "onetwo");
+    s.use_clipboard(false).unwrap();
+    s.input(buf, "0yiw", &mut tick).unwrap();
+    assert_eq!(s.take_copied(), None);
+    s.input(buf, "\"+yiw", &mut tick).unwrap();
+    assert_eq!(s.take_copied().as_deref(), Some("onetwo"), "\"+ still does");
     s.delete_buffer(buf);
 }

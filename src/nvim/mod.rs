@@ -134,6 +134,8 @@ pub struct Session {
     clipboard: Option<String>,
     /// What Neovim copied to the clipboard (`"+y`), for mscribe to put there.
     copied: Option<String>,
+    /// Whether plain yanks, deletes and puts use the clipboard.
+    unnamed: bool,
 }
 
 /// How long to wait for Neovim to finish with keys before taking it that
@@ -152,7 +154,7 @@ o.swapfile = false; o.backup = false; o.writebackup = false; o.undofile = false
 o.modeline = false; o.exrc = false; o.secure = true
 o.wrap = false; o.showcmd = true; o.ruler = false; o.more = false
 o.belloff = 'all'; o.shortmess = o.shortmess .. 'IcFsW'
-o.clipboard = 'unnamedplus'; o.mouse = ''; o.autoread = false
+o.mouse = ''; o.autoread = false
 o.shiftwidth = 2; o.tabstop = 4; o.expandtab = false; o.fixendofline = false
 o.undolevels = 1000; o.hlsearch = false; o.incsearch = true
 -- The window is the whole screen, sized to the lines the editor shows (no
@@ -163,8 +165,9 @@ o.laststatus = 0; o.cmdheight = 0; o.scrolloff = 0; o.sidescrolloff = 0
 local function tell(action) vim.rpcnotify(chan, 'mscribe', action, vim.api.nvim_get_current_buf()) end
 
 -- The + and * registers are the macOS clipboard, and with 'unnamedplus'
--- so are plain yanks, deletes and puts: mscribe hands Neovim the
--- clipboard's text before each key, and puts what's copied on it.
+-- (a setting, Session::use_clipboard) so are plain yanks, deletes and
+-- puts: mscribe hands Neovim the clipboard's text before each key, and
+-- puts what's copied on it.
 _G.mscribe_clip = { {}, 'v' }
 local function copy(lines, regtype)
   _G.mscribe_clip = { lines, regtype }
@@ -284,6 +287,7 @@ impl Session {
             rows: height.max(5),
             clipboard: None,
             copied: None,
+            unnamed: false,
         };
         session.drain(Duration::ZERO);
         Ok(session)
@@ -525,6 +529,17 @@ impl Session {
         let lines: Vec<Value> = body.split('\n').map(Value::from).collect();
         self.rpc.lua("_G.mscribe_clip = { ... }", vec![Value::Array(lines), regtype.into()])?;
         self.clipboard = Some(text.to_string());
+        Ok(())
+    }
+
+    /// Whether plain yanks, deletes and puts use the clipboard, as well as
+    /// `"+` and `"*`. Not changed in the middle of a command.
+    pub fn use_clipboard(&mut self, on: bool) -> Result<(), String> {
+        if self.blocking || self.unnamed == on {
+            return Ok(());
+        }
+        self.rpc.lua("vim.o.clipboard = ... and 'unnamedplus' or ''", vec![on.into()])?;
+        self.unnamed = on;
         Ok(())
     }
 
