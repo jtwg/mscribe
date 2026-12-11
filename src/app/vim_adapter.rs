@@ -33,8 +33,9 @@ pub(super) struct NvimHost {
 impl Global for NvimHost {}
 
 impl NvimHost {
-    /// The running session, started (or restarted, if it stopped) as needed.
-    fn session(&mut self) -> Result<&mut Session, String> {
+    /// The running session, started (or restarted, if it stopped) as needed,
+    /// with the saved `:` and `/` history if it's kept (`remember`).
+    fn session(&mut self, remember: bool) -> Result<&mut Session, String> {
         if self.session.as_mut().is_some_and(|s| !s.alive()) {
             self.session = None;
         }
@@ -43,7 +44,15 @@ impl NvimHost {
                 return Err(err.clone());
             }
             match Session::start(200, 60) {
-                Ok(s) => self.session = Some(s),
+                Ok(mut s) => {
+                    if remember {
+                        let h = load_history();
+                        s.add_history(&h.ex, &h.search)?;
+                    } else {
+                        forget_saved_history();
+                    }
+                    self.session = Some(s);
+                }
                 Err(err) => {
                     self.failed = Some(err.clone());
                     return Err(err);
@@ -213,10 +222,37 @@ pub(super) fn vim_key(ks: &Keystroke) -> Option<Key> {
     chars.next().is_none().then_some(Key::Char(c))
 }
 
-/// Delete the `:` and `/` history an earlier mscribe saved (its own Vim kept
-/// it in `vim_history.json`; Neovim keeps none between launches).
+/// `:` and `/` history, kept between launches like Vim's viminfo, oldest
+/// first.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct History {
+    ex: Vec<String>,
+    search: Vec<String>,
+}
+
+/// Most of each kept.
+const HISTORY_KEPT: usize = 200;
+
+fn history_path() -> std::path::PathBuf {
+    crate::settings::app_dir().join("vim_history.json")
+}
+
+fn load_history() -> History {
+    std::fs::read_to_string(history_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_history(s: &mut Session) -> Result<(), String> {
+    let (ex, search) = s.history_lists(HISTORY_KEPT)?;
+    if let Ok(text) = serde_json::to_string(&History { ex, search }) {
+        let _ = std::fs::create_dir_all(crate::settings::app_dir());
+        let _ = crate::fsutil::write_atomic(&history_path(), text.as_bytes());
+    }
+    Ok(())
+}
+
+/// Delete the saved `:` and `/` history (Remember history turned off).
 pub(super) fn forget_saved_history() {
-    let _ = std::fs::remove_file(crate::settings::app_dir().join("vim_history.json"));
+    let _ = std::fs::remove_file(history_path());
 }
 
 impl DocView {
@@ -336,8 +372,9 @@ impl DocView {
         let view = self.editor_view(cx);
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         let use_clipboard = self.settings.vim_clipboard;
+        let remember = self.settings.remember_vim_history;
         let doc = &mut self.vim;
-        let result = cx.default_global::<NvimHost>().session().and_then(|s| {
+        let result = cx.default_global::<NvimHost>().session(remember).and_then(|s| {
             // This document's buffer, made (again, if Neovim restarted).
             if doc.buf.is_none_or(|(g, _)| g != s.generation) {
                 let buf = s.create_buffer(&text.to_string(), file.as_deref())?;
@@ -374,8 +411,13 @@ impl DocView {
             if let Some(text) = &clipboard {
                 s.set_clipboard(text)?;
             }
+            let had_command_line = doc.screen.cmdline.is_some();
             let state = send(s, buf, &mut doc.tick)?;
             doc.screen = s.screen.clone();
+            // A `:` or `/` line just closed: keep the history it added to.
+            if remember && had_command_line && doc.screen.cmdline.is_none() {
+                save_history(s)?;
+            }
             let requests = s.take_requests();
             Ok((state, requests, s.take_copied()))
         });

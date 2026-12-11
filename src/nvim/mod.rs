@@ -442,6 +442,43 @@ impl Session {
     }
 
     /// Clear the `:` and `/` history.
+    /// The `:` and `/` history, oldest first: the newest `keep` of each.
+    pub fn history_lists(&mut self, keep: usize) -> Result<(Vec<String>, Vec<String>), String> {
+        let v = self.rpc.lua(
+            "local keep = ...
+             local function list(kind)
+               local all, n = {}, vim.fn.histnr(kind)
+               for i = math.max(1, n - keep * 4), n do
+                 local e = vim.fn.histget(kind, i)
+                 if e ~= '' then table.insert(all, e) end
+               end
+               return { unpack(all, math.max(1, #all - keep + 1)) }
+             end
+             return { list(':'), list('/') }",
+            vec![(keep as u64).into()],
+        )?;
+        let list = |i: usize| -> Vec<String> {
+            v.as_array()
+                .and_then(|a| a.get(i))
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(|e| e.as_str().map(String::from)).collect())
+                .unwrap_or_default()
+        };
+        Ok((list(0), list(1)))
+    }
+
+    /// Add to the `:` and `/` history, oldest first (from an earlier launch).
+    pub fn add_history(&mut self, ex: &[String], search: &[String]) -> Result<(), String> {
+        let list = |l: &[String]| Value::Array(l.iter().map(|e| Value::from(e.as_str())).collect());
+        self.rpc.lua(
+            "local ex, search = ...
+             for _, e in ipairs(ex) do vim.fn.histadd(':', e) end
+             for _, e in ipairs(search) do vim.fn.histadd('/', e) end",
+            vec![list(ex), list(search)],
+        )?;
+        Ok(())
+    }
+
     pub fn forget_history(&mut self) {
         let _ = self.rpc.lua("vim.fn.histdel(':'); vim.fn.histdel('/')", vec![]);
     }

@@ -307,3 +307,25 @@ fn line_changes_rebuild_the_text() {
         }
     }
 }
+
+/// The `:` and `/` history mscribe saves and restores: what an earlier
+/// launch saved comes first, then what's typed, newest last, cut to the
+/// newest few.
+#[test]
+fn history_is_saved_and_restored() {
+    let Some(mut s) = session() else { return };
+    s.add_history(&["s/a/b/".into(), "set nu".into()], &["old".into()]).unwrap();
+    let buf = s.create_buffer("one\ntwo", None).unwrap();
+    s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    s.input(buf, ":s/one/1/<CR>", &mut tick).unwrap();
+    s.input(buf, "/two<CR>", &mut tick).unwrap();
+    let (ex, search) = s.history_lists(200).unwrap();
+    assert_eq!(ex, ["s/a/b/", "set nu", "s/one/1/"]);
+    assert_eq!(search, ["old", "one", "two"], ":s's pattern is a search too, as in Vim");
+    let (ex, _) = s.history_lists(2).unwrap();
+    assert_eq!(ex, ["set nu", "s/one/1/"], "the newest two");
+    s.forget_history();
+    assert_eq!(s.history_lists(200).unwrap(), (vec![], vec![]));
+    s.delete_buffer(buf);
+}
