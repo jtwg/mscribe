@@ -34,6 +34,8 @@ pub struct State {
     pub visual: Vec<(usize, usize, Option<usize>)>,
     /// The buffer's text, when it changed.
     pub text: Option<String>,
+    /// The line (from 0) at the top of Neovim's window.
+    pub top: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,6 +127,9 @@ pub struct Session {
     blocking: bool,
     /// The buffer keys last went to.
     current: Option<i64>,
+    /// The screen's size, in columns and lines.
+    width: u64,
+    rows: u64,
 }
 
 /// How long to wait for Neovim to finish with keys before taking it that
@@ -146,6 +151,10 @@ o.belloff = 'all'; o.shortmess = o.shortmess .. 'IcFsW'
 o.clipboard = ''; o.mouse = ''; o.autoread = false
 o.shiftwidth = 2; o.tabstop = 4; o.expandtab = false; o.fixendofline = false
 o.undolevels = 1000; o.hlsearch = false; o.incsearch = true
+-- The window is the whole screen, sized to the lines the editor shows (no
+-- status line or command line rows), and scrolls only when it must, as
+-- the editor does.
+o.laststatus = 0; o.cmdheight = 0; o.scrolloff = 0; o.sidescrolloff = 0
 
 local function tell(action) vim.rpcnotify(chan, 'mscribe', action, vim.api.nvim_get_current_buf()) end
 
@@ -222,7 +231,7 @@ function _G.mscribe_state(buf)
       end
     end
   end
-  return { vim.api.nvim_buf_get_changedtick(buf), cur[1], cur[2], mode, regions }
+  return { vim.api.nvim_buf_get_changedtick(buf), cur[1], cur[2], mode, regions, vim.fn.line('w0') }
 end
 "#;
 
@@ -251,6 +260,8 @@ impl Session {
             mode: Mode::Normal,
             blocking: false,
             current: None,
+            width: width.max(20),
+            rows: height.max(5),
         };
         session.drain(Duration::ZERO);
         Ok(session)
@@ -330,7 +341,17 @@ impl Session {
     /// the middle of (Insert mode, a half-typed command), as leaving a
     /// window in Vim would. Then put the cursor at `line` (from 0), byte
     /// `col`, and mark the buffer saved or not.
-    pub fn prepare(&mut self, buf: i64, cursor: Option<(usize, usize)>, modified: Option<bool>) -> Result<(), String> {
+    /// `view` is the editor's: the line at its top (from 0) and how many
+    /// lines it shows. Neovim's window takes the same, so `H`, `L`, Ctrl-D,
+    /// `zz` and the rest work on what's on screen. As when Vim scrolls, a
+    /// cursor out of view moves into it.
+    pub fn prepare(
+        &mut self,
+        buf: i64,
+        cursor: Option<(usize, usize)>,
+        modified: Option<bool>,
+        view: Option<(usize, usize)>,
+    ) -> Result<(), String> {
         if self.current != Some(buf) && (self.blocking || self.mode != Mode::Normal) {
             self.rpc.call("nvim_input", vec!["<C-\\><C-n>".into()])?;
             self.settle();
@@ -339,13 +360,31 @@ impl Session {
             self.blocking = false;
         }
         self.current = Some(buf);
+        // Not in the middle of a command.
+        let view = view.filter(|_| !self.blocking);
+        if let Some((_, rows)) = view {
+            let rows = (rows as u64).clamp(2, 1000);
+            if rows != self.rows {
+                self.rpc.call("nvim_ui_try_resize", vec![self.width.into(), rows.into()])?;
+                self.rows = rows;
+            }
+        }
         let (line, col) = cursor.map_or((0, 0), |(l, c)| (l + 1, c));
+        let top = view.map_or(0, |(top, _)| top + 1);
         self.rpc.lua(
-            "local b, line, col, modified = ...
+            "local b, line, col, modified, top = ...
              mscribe_show(b)
              if line > 0 then pcall(vim.api.nvim_win_set_cursor, 0, { line, col }) end
-             if modified ~= nil then vim.bo[b].modified = modified end",
-            vec![buffer(buf), line.into(), col.into(), modified.map_or(Value::Nil, Value::from)],
+             if modified ~= nil then vim.bo[b].modified = modified end
+             if top > 0 then
+               local last = vim.api.nvim_buf_line_count(b)
+               top = math.min(top, last)
+               vim.fn.winrestview({ topline = top })
+               local bottom = math.min(top + vim.api.nvim_win_get_height(0) - 1, last)
+               local now = vim.fn.line('.')
+               if now < top then vim.fn.cursor(top, 0) elseif now > bottom then vim.fn.cursor(bottom, 0) end
+             end",
+            vec![buffer(buf), line.into(), col.into(), modified.map_or(Value::Nil, Value::from), top.into()],
         )?;
         Ok(())
     }
@@ -420,7 +459,8 @@ impl Session {
         };
         self.mode = mode;
         self.drain(Duration::ZERO);
-        Ok(State { mode, blocking: false, cursor: (line, col), visual, text })
+        let top = a.get(5).and_then(Value::as_u64).unwrap_or(1).saturating_sub(1) as usize;
+        Ok(State { mode, blocking: false, cursor: (line, col), visual, text, top })
     }
 
     /// The buffer's whole text.

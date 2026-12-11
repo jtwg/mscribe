@@ -72,6 +72,9 @@ pub(super) struct VimDoc {
     modified: Option<bool>,
     /// Visual block's ranges, one per line.
     block: Vec<Range<usize>>,
+    /// The view both sides last agreed on: the line at the top (from 0) and
+    /// how many lines are shown.
+    view: Option<(usize, usize)>,
     /// The command line, message and pending keys after this document's
     /// last key.
     pub screen: Screen,
@@ -330,6 +333,7 @@ impl DocView {
         };
         let file = self.file.clone();
         let dirty = self.dirty;
+        let view = self.editor_view(cx);
         let doc = &mut self.vim;
         let result = cx.default_global::<NvimHost>().session().and_then(|s| {
             // This document's buffer, made (again, if Neovim restarted).
@@ -353,8 +357,13 @@ impl DocView {
                 }
                 let moved = doc.cursor != Some(editor_cursor);
                 let cursor = moved.then(|| nvim::line_col_of(&text, editor_cursor));
-                s.prepare(buf, cursor, (doc.modified != Some(dirty)).then_some(dirty))?;
+                // The editor scrolled, or was resized, since.
+                let new_view = view.filter(|v| doc.view != Some(*v));
+                s.prepare(buf, cursor, (doc.modified != Some(dirty)).then_some(dirty), new_view)?;
                 doc.modified = Some(dirty);
+                if new_view.is_some() {
+                    doc.view = new_view;
+                }
             }
             let state = send(s, buf, &mut doc.tick)?;
             doc.screen = s.screen.clone();
@@ -398,6 +407,12 @@ impl DocView {
             self.vim.synced = Some(new);
         }
         if !state.blocking {
+            // Neovim scrolled (`zz`, Ctrl-E, a jump): the editor too, rather
+            // than just showing the cursor.
+            let scrolled = self.vim.view.is_some_and(|(top, _)| top != state.top);
+            if let Some(view) = self.vim.view.as_mut() {
+                view.0 = state.top;
+            }
             let text = self.editor.read(cx).value().to_string();
             let cursor = nvim::offset_of(&text, state.cursor.0, state.cursor.1);
             self.vim.cursor = Some(cursor);
@@ -427,26 +442,74 @@ impl DocView {
                     let reversed = cursor <= start && end > start + 1;
                     self.editor.update(cx, |e, cx| {
                         e.set_selected_range_with_direction(start..end, reversed, cx);
-                        e.reveal_offset(cursor, cx);
+                        if !scrolled {
+                            e.reveal_offset(cursor, cx);
+                        }
                     });
                 }
                 Mode::VisualBlock => {
                     self.vim.block = regions;
                     self.editor.update(cx, |e, cx| {
                         e.set_selected_range(cursor..cursor, cx);
-                        e.reveal_offset(cursor, cx);
+                        if !scrolled {
+                            e.reveal_offset(cursor, cx);
+                        }
                     });
                 }
                 _ => {
                     self.editor.update(cx, |e, cx| {
                         e.set_selected_range(cursor..cursor, cx);
-                        e.reveal_offset(cursor, cx);
+                        if !scrolled {
+                            e.reveal_offset(cursor, cx);
+                        }
                     });
                 }
+            }
+            if scrolled {
+                self.vim_scroll_to(state.top, 4, window, cx);
             }
         }
         self.apply_vim_mode(cx);
         cx.notify();
+    }
+
+    /// The editor's view: the first source line wholly shown and how many
+    /// are (wrapped lines count once); `None` before it's laid out.
+    fn editor_view(&self, cx: &App) -> Option<(usize, usize)> {
+        let e = self.editor.read(cx);
+        let bounds = e.input_bounds();
+        let (top, bottom) = (bounds.top() - px(0.5), bounds.bottom() + px(0.5));
+        // Visible rows count wrapped lines, so source lines are at or before.
+        let mut line = e.visible_row_range()?.start;
+        while line > 0 && e.row_bounds(line).is_none() {
+            line -= 1;
+        }
+        while line > 0 && e.row_bounds(line - 1).is_some_and(|b| b.top() >= top) {
+            line -= 1;
+        }
+        while e.row_bounds(line)?.top() < top {
+            line += 1;
+        }
+        let mut rows = 0;
+        while e.row_bounds(line + rows).is_some_and(|b| b.bottom() <= bottom) {
+            rows += 1;
+        }
+        Some((line, rows.max(1)))
+    }
+
+    /// Scroll the editor so `line` is at its top, as Neovim's window is,
+    /// over a few frames if it's far (it isn't laid out yet). Then the
+    /// cursor is made visible, in case wrapped lines pushed it off.
+    fn vim_scroll_to(&mut self, line: usize, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim.view.is_none_or(|(top, _)| top != line) {
+            return; // Scrolled elsewhere since.
+        }
+        if self.scroll_editor_to_line(line as f32, cx) || tries == 0 {
+            let head = self.vim_head;
+            self.editor.update(cx, |e, cx| e.reveal_offset(head, cx));
+            return;
+        }
+        cx.on_next_frame(window, move |this, window, cx| this.vim_scroll_to(line, tries - 1, window, cx));
     }
 
     /// Carry out something Neovim asked of mscribe.

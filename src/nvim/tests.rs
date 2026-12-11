@@ -13,7 +13,7 @@ fn session() -> Option<Session> {
 /// Type `keys` into a fresh buffer holding `text`; the text after.
 fn run(s: &mut Session, text: &str, keys: &str) -> (String, State) {
     let buf = s.create_buffer(text, None).unwrap();
-    s.prepare(buf, Some((0, 0)), Some(false)).unwrap();
+    s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
     let mut tick = s.tick(buf);
     let state = s.input(buf, keys, &mut tick).unwrap();
     let after = s.text(buf).unwrap();
@@ -67,7 +67,7 @@ fn the_command_line_and_messages_are_reported() {
     let Some(mut s) = session() else { return };
     let mut tick = 0;
     let buf = s.create_buffer("text", None).unwrap();
-    s.prepare(buf, None, Some(false)).unwrap();
+    s.prepare(buf, None, Some(false), None).unwrap();
     let st = s.input(buf, ":s/te", &mut tick).unwrap();
     assert_eq!(st.mode, Mode::CommandLine);
     assert_eq!(s.screen.cmdline, Some((":".into(), "s/te".into(), 4)));
@@ -91,7 +91,7 @@ fn writing_quitting_and_splitting_go_to_mscribe() {
     let file = dir.join("notes.md");
     std::fs::write(&file, "on disk").unwrap();
     let buf = s.create_buffer("edited", Some(&file)).unwrap();
-    s.prepare(buf, None, Some(true)).unwrap();
+    s.prepare(buf, None, Some(true), None).unwrap();
     let mut tick = s.tick(buf);
     let cases = [
         (":w<CR>", Request::Save),
@@ -150,4 +150,33 @@ fn text_and_offsets_convert() {
     assert_eq!(offset_of(text, 1, 99), 8, "past the end: the line's end");
     assert_eq!(line_col_of(text, 6), (1, 3));
     assert_eq!(line_end(text, 0), 2);
+}
+
+/// Neovim's window is the editor's view: `H`, `L`, Ctrl-E, `zz` and
+/// Ctrl-D count from it, and a cursor out of view moves into it.
+#[test]
+fn the_view_follows_the_editor() {
+    let Some(mut s) = session() else { return };
+    let text: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+    let buf = s.create_buffer(&text, None).unwrap();
+    let mut tick = s.tick(buf);
+    // Lines 10-14 (from 0) shown; the cursor, at the top of the file, moves into view.
+    s.prepare(buf, Some((0, 0)), Some(false), Some((10, 5))).unwrap();
+    let state = s.input(buf, "<Esc>", &mut tick).unwrap();
+    assert_eq!((state.top, state.cursor.0), (10, 10));
+    let state = s.input(buf, "L", &mut tick).unwrap();
+    assert_eq!((state.top, state.cursor.0), (10, 14), "L: the bottom line");
+    let state = s.input(buf, "<C-e>", &mut tick).unwrap();
+    assert_eq!((state.top, state.cursor.0), (11, 14), "Ctrl-E scrolls a line");
+    let state = s.input(buf, "50Gzz", &mut tick).unwrap();
+    assert_eq!((state.top, state.cursor.0), (47, 49), "zz centres line 50");
+    let state = s.input(buf, "zt", &mut tick).unwrap();
+    assert_eq!(state.top, 49);
+    let state = s.input(buf, "<C-d>", &mut tick).unwrap();
+    assert_eq!((state.top, state.cursor.0), (51, 51), "Ctrl-D: half of 5 lines");
+    // A taller view, scrolled elsewhere by the editor.
+    s.prepare(buf, None, None, Some((80, 20))).unwrap();
+    let state = s.input(buf, "M", &mut tick).unwrap();
+    assert_eq!((state.top, state.cursor.0), (80, 89), "M: the middle of 20 lines");
+    s.delete_buffer(buf);
 }

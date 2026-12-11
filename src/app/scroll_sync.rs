@@ -245,8 +245,21 @@ impl DocView {
             let Some(line) = line_at(blocks, f32::from(scroll.bounds().top())) else { return };
             line
         };
+        let settled = self.scroll_editor_to_line(line, cx);
+        self.scroll_sync.last_editor_y = Some(f32::from(self.editor.read(cx).scroll_offset().y));
+        if !settled && self.scroll_sync.refine > 0 {
+            self.scroll_sync.refine -= 1;
+            self.schedule_sync(window, cx);
+        }
+    }
+
+    /// Scroll the editor so source `line` (with a fraction) is at its top;
+    /// whether it's there. The editor scrolls by pixels, and a line off
+    /// screen hasn't been laid out, so a far move is an estimate the next
+    /// frames refine (call again then).
+    pub(super) fn scroll_editor_to_line(&mut self, line: f32, cx: &mut Context<Self>) -> bool {
         let (row, frac) = (line.floor() as usize, line.fract());
-        let settled = self.editor.update(cx, |e, cx| {
+        self.editor.update(cx, |e, cx| {
             let top = e.input_bounds().top();
             let current = e.scroll_offset();
             let new_y = match e.row_bounds(row) {
@@ -272,12 +285,7 @@ impl DocView {
                 e.set_scroll_offset(point(current.x, new_y), cx);
             }
             close && e.row_bounds(row).is_some()
-        });
-        self.scroll_sync.last_editor_y = Some(f32::from(self.editor.read(cx).scroll_offset().y));
-        if !settled && self.scroll_sync.refine > 0 {
-            self.scroll_sync.refine -= 1;
-            self.schedule_sync(window, cx);
-        }
+        })
     }
 }
 
