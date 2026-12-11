@@ -335,7 +335,12 @@ impl MainWindow {
             if last.read(cx).is_blank() {
                 window.remove_window();
             } else {
-                last.update(cx, |d, cx| d.clear_document(window, cx));
+                // The focus leaves the editor, now off screen, for the start
+                // screen: its buttons send their commands from there.
+                last.update(cx, |d, cx| {
+                    d.clear_document(window, cx);
+                    d.focus(window, cx);
+                });
                 self.update_title(window, cx);
                 self.refresh_menus(cx);
                 self.refresh_watches(cx);

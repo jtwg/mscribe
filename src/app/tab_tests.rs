@@ -548,6 +548,8 @@ fn closing_the_last_tab_empties_it(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| cx.windows().contains(&handle)), "the window stays");
     assert_eq!(tab_counts(&view, cx), vec![1]);
     assert!(front(&view, cx).read_with(cx, |d, _| d.is_blank()), "on an empty document");
+    let doc_focus = front(&view, cx).read_with(cx, |d, cx| d.focus_handle(cx));
+    assert!(cx.update(|window, _| doc_focus.is_focused(window)), "focused, so the start screen's buttons work");
 
     front(&view, cx).update_in(cx, |d, window, cx| d.request_close(window, cx));
     let open = cx.cx.update(|cx| cx.windows().contains(&handle));
