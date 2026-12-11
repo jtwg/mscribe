@@ -197,8 +197,8 @@ impl DocView {
             Command::Undo(n) => self.vim_undo_redo(true, n, window, cx),
             Command::Redo(n) => self.vim_undo_redo(false, n, window, cx),
             Command::Save => self.save(&Save, window, cx),
-            // As in Vim, :q and friends close the one document (its tab;
-            // the window with its last tab), never other tabs' changes.
+            // As in Vim, :q and friends close the one document (its tab,
+            // as ⌘W does), never other tabs' changes.
             Command::SaveQuit => self.save_then(window, cx, |_, _, cx| cx.emit(DocEvent::Close)),
             Command::Quit => self.request_close(window, cx),
             Command::ForceQuit => {

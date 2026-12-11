@@ -311,7 +311,8 @@ impl MainWindow {
     }
 
     /// File › Close Tab (⌘W): close the document in front, asking about
-    /// unsaved changes; the window's last tab closes the window.
+    /// unsaved changes; the window's last tab empties instead (see
+    /// `remove_doc`).
     pub(super) fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc().clone();
         doc.update(cx, |d, cx| d.request_close(window, cx));
@@ -324,12 +325,21 @@ impl MainWindow {
         doc.update(cx, |d, cx| d.request_close(window, cx));
     }
 
-    /// Drop a document's tab without asking. An empty group goes away; the
-    /// window's last tab closes the window.
+    /// Drop a document's tab without asking. An empty group goes away. The
+    /// window's last tab stays, emptied back to the start screen; closing
+    /// it when it's already empty closes the window.
     pub(super) fn remove_doc(&mut self, doc: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some((g, t)) = self.position_of(doc) else { return };
         if self.groups.len() == 1 && self.groups[0].tabs.len() == 1 {
-            window.remove_window();
+            let last = self.groups[0].tabs[0].clone();
+            if last.read(cx).is_blank() {
+                window.remove_window();
+            } else {
+                last.update(cx, |d, cx| d.clear_document(window, cx));
+                self.update_title(window, cx);
+                self.refresh_menus(cx);
+                self.refresh_watches(cx);
+            }
             return;
         }
         self.groups[g].tabs.remove(t);
