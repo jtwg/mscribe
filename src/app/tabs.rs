@@ -341,12 +341,14 @@ impl MainWindow {
 
     /// Drop a document's tab without asking. An empty group goes away. The
     /// window's last tab stays, emptied back to the start screen; closing
-    /// it when it's already empty closes the window.
+    /// it when it's already empty (or untitled, its text not to be saved)
+    /// closes the window.
     pub(super) fn remove_doc(&mut self, doc: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some((g, t)) = self.position_of(doc) else { return };
         if self.groups.len() == 1 && self.groups[0].tabs.len() == 1 {
             let last = self.groups[0].tabs[0].clone();
-            if last.read(cx).is_blank() {
+            let d = last.read(cx);
+            if d.is_blank() || d.file.is_none() && d.discard_chosen {
                 window.remove_window();
             } else {
                 // The focus leaves the editor, now off screen, for the start

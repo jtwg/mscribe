@@ -134,8 +134,9 @@ impl DocView {
 
     fn review_dont_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Review { kind: ReviewKind::BeforeSave(Some(then)), .. }) = self.review.take() else { return };
-        self.dirty = false;
-        window.set_window_edited(false);
+        // As "Don't Save" in the dialog: not marked saved, in case what this
+        // is part of (quitting, say) is cancelled later.
+        self.discard_chosen = true;
         cx.notify();
         then(self, window, cx);
     }

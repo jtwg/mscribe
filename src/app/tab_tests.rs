@@ -623,3 +623,18 @@ fn dont_save_in_a_cancelled_quit_keeps_the_changes_unsaved(cx: &mut TestAppConte
     type_unsaved(&view, "more work", cx);
     view.read_with(cx, |this, cx| assert_eq!(this.unasked(cx), Some(doc.clone())));
 }
+
+/// ⌘W on the only tab, an untitled document with "Don't Save" chosen,
+/// closes the window, as it did before "Don't Save" stopped marking it saved.
+#[gpui_kit::test]
+fn dont_save_on_an_untitled_last_tab_closes_the_window(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "scratch", cx);
+    let doc = front(&view, cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    doc.update(cx, |d, _| d.discard_chosen = true);
+    let id = doc.entity_id();
+    view.update_in(cx, move |this, window, cx| this.remove_doc(id, window, cx));
+    let open = cx.cx.update(|cx| cx.windows().contains(&handle));
+    assert!(!open, "the window closes");
+}
