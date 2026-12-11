@@ -145,6 +145,11 @@ impl Mode {
     }
 
     /// Typing goes in at the cursor (a bar, not a block).
+    /// Whether keys type text: Insert, Replace, the command line.
+    pub fn takes_text(self) -> bool {
+        self.is_typing() || self == Mode::CommandLine
+    }
+
     pub fn is_typing(self) -> bool {
         matches!(self, Mode::Insert | Mode::Replace)
     }

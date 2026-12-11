@@ -378,6 +378,21 @@ struct PasteTarget {
     selections: Vec<CursorSelection>,
 }
 
+/// mscribe patch: text from the platform's text input (typing, an input
+/// method, a dead key), for an app that takes it itself (see
+/// `InputBaseState::set_text_input_hook`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextInput {
+    /// Text typed or committed.
+    Insert(String),
+    /// Text still being composed (marked); empty when the composition ends
+    /// without text (cancelled).
+    Mark(String),
+}
+
+/// mscribe patch: where text input goes instead of the text.
+pub type TextInputHook = Rc<dyn Fn(TextInput, &mut Window, &mut App)>;
+
 /// Caret positioning geometry from the input's latest prepaint.
 ///
 /// Stashed during prepaint so caret-anchored popups can position themselves
@@ -499,6 +514,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) ime_marked_range: Option<CursorSelection>,
     /// Text before an unannounced IME composition, until the next change.
     ime_original_text: Option<Rope>,
+    /// mscribe patch: where text input goes instead (`set_text_input_hook`),
+    /// and the text it's composing.
+    text_input_hook: Option<TextInputHook>,
+    hooked_marked_text: Option<String>,
     pub(super) last_layout: Option<LastLayout>,
     /// Fresh caret geometry stashed during prepaint for caret-anchored popups.
     ///
@@ -1057,6 +1076,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             selected_word_range: None,
             ime_marked_range: None,
             ime_original_text: None,
+            text_input_hook: None,
+            hooked_marked_text: None,
             input_bounds: Bounds::default(),
             selecting: false,
             touch_selection: Default::default(),
@@ -1406,7 +1427,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(super) fn with_edits_allowed(&mut self, f: impl FnOnce(&mut Self)) {
         let (was_disabled, was_readonly) = (self.disabled, self.readonly);
         (self.disabled, self.readonly) = (false, false);
+        // mscribe patch: the app's own edits go into the text, not to the
+        // text input hook.
+        let hook = self.text_input_hook.take();
         f(self);
+        self.text_input_hook = hook;
         (self.disabled, self.readonly) = (was_disabled, was_readonly);
     }
 
@@ -3924,6 +3949,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_to(head, cx);
     }
 
+    /// mscribe patch: while set, text from the platform's text input goes to
+    /// `hook` instead of into the text, read-only or not: for an app that
+    /// handles typing itself (Vim, which gives it to Neovim). Text being
+    /// composed (an input method's, a dead key's) goes there too, and isn't
+    /// shown in the text; `hooked_marked_text` has it.
+    pub fn set_text_input_hook(&mut self, hook: Option<TextInputHook>) {
+        self.text_input_hook = hook;
+        self.hooked_marked_text = None;
+    }
+
+    /// mscribe patch: the text being composed for the text input hook.
+    pub fn hooked_marked_text(&self) -> Option<&str> {
+        self.hooked_marked_text.as_deref()
+    }
+
     /// mscribe patch: scroll the least needed to show byte `offset`,
     /// without moving the cursor or the selection (for an app that draws its
     /// own cursor, such as Vim's in Visual mode).
@@ -5075,11 +5115,26 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
+        // mscribe patch: text composed for the hook isn't in the text; say
+        // it's at the cursor, so the platform knows a composition is on
+        // (and sends it the keys that end it).
+        if let Some(marked) = &self.hooked_marked_text {
+            let at = self.offset_to_utf16(self.cursor());
+            return Some(at..at + marked.encode_utf16().count());
+        }
         self.ime_marked_range
             .map(|range| self.range_to_utf16(&range.into()))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // mscribe patch: the text being composed is accepted as it is.
+        if let Some(hook) = self.text_input_hook.clone() {
+            if let Some(marked) = self.hooked_marked_text.take() {
+                hook(TextInput::Insert(marked), window, cx);
+                cx.notify();
+            }
+            return;
+        }
         let had_marked_range = self.ime_marked_range.take().is_some();
         self.undo_manager.commit_transaction();
         // Unmarking keeps the preedit as committed text, which marked edits
@@ -5107,6 +5162,13 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         let requested_intent = self.undo_manager.take_pending_intent();
+        // mscribe patch: typed or committed text goes to the hook.
+        if let Some(hook) = self.text_input_hook.clone() {
+            self.hooked_marked_text = None;
+            hook(TextInput::Insert(new_text.to_string()), window, cx);
+            cx.notify();
+            return;
+        }
         if !self.is_editable() {
             return;
         }
@@ -5364,6 +5426,13 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         let requested_intent = self.undo_manager.take_pending_intent();
+        // mscribe patch: text being composed goes to the hook.
+        if let Some(hook) = self.text_input_hook.clone() {
+            self.hooked_marked_text = (!new_text.is_empty()).then(|| new_text.to_string());
+            hook(TextInput::Mark(new_text.to_string()), window, cx);
+            cx.notify();
+            return;
+        }
         if !self.is_editable() {
             return;
         }

@@ -10,7 +10,8 @@ crate through `[patch.crates-io]`.
 **Why:** gpui-base 0.12.0 knows two things mscribe needs but doesn't expose
 them: where each part of the document is in the preview (for Split view's
 scroll sync), and a way to scroll the editor to a position without moving
-the selection (for Vim's Visual mode). It also carries one bug fix in the
+the selection (for Vim's Visual mode). It also lets an app take the editor's
+text input (for Vim's typing, input methods included). It also carries one bug fix in the
 editor's line wrapping, and lets preview highlights recolour their text.
 
 **What changed** (marked "mscribe patch" in the code):
@@ -23,6 +24,14 @@ editor's line wrapping, and lets preview highlights recolour their text.
 - `src/input/base/state.rs`: `reveal_offset()` scrolls the editor to show a
   position without moving the cursor or selection, which Vim's Visual mode
   needs (selecting scrolls to the selection's fixed end, not the moving one).
+- `src/input/base/state.rs`: `set_text_input_hook()` sends the editor's text
+  input from macOS (typing, an input method's composed and committed text, a
+  dead key, press-and-hold accents) to the app instead of into the text, even
+  while the editor is read-only; `hooked_marked_text()` is what's still being
+  composed, which the editor reports as marked text at the cursor without
+  showing it. Vim mode uses it, so input methods type into Neovim. The app's
+  own edits (`insert`, `replace` and the like, through `with_edits_allowed`)
+  still go into the text. Tested by `input_methods_type_into_vim`.
 - `src/input/editor/display_map/text_wrapper.rs`: a bug fix. An editor that
   had never been laid out (a Markdown document in the Read view) could be
   given soft-wrap rows for its text anyway, at zero width, when settings

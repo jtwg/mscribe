@@ -14,6 +14,9 @@
 use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
+use std::rc::Rc;
+
+use gpui_kit::base::input::{TextInput, TextInputHook};
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle, Rope, RopeExt as _, TextDecoration};
 use gpui_kit::*;
 
@@ -89,6 +92,10 @@ pub(super) struct VimDoc {
     selection: Option<Range<usize>>,
     /// Whether there's such a selection (it shows as VISUAL).
     mouse_selection: bool,
+    /// Whether the editor's text input comes to Vim (`vim_text_input`).
+    text_input_hooked: bool,
+    /// Text an input method (or a dead key) is composing, not yet typed.
+    pub composing: Option<String>,
     /// The command line, message and pending keys after this document's
     /// last key.
     pub screen: Screen,
@@ -168,6 +175,16 @@ pub(super) fn nvim_key(ks: &Keystroke) -> Option<String> {
 }
 
 /// Text typed as-is: `<` must be written `<lt>`.
+/// A key that types text (no Control or ⌘; Option can make a character
+/// or start a dead key).
+fn is_text_key(ks: &Keystroke) -> bool {
+    let m = &ks.modifiers;
+    !m.control
+        && !m.platform
+        && !m.function
+        && (m.alt || ks.key_char.as_deref().is_some_and(|c| !c.is_empty() && c.chars().all(|c| !c.is_control())))
+}
+
 fn escape(text: &str) -> String {
     text.replace('<', "<lt>")
 }
@@ -335,6 +352,13 @@ impl DocView {
             return false;
         }
         if self.editor.read(cx).focus_handle(cx).is_focused(window) {
+            // Typing goes through macOS's text input (vim_text_input), so
+            // input methods, dead keys and press-and-hold accents work:
+            // everything while something's being composed, and text keys
+            // where Vim takes text.
+            if self.vim.composing.is_some() || self.vim.mode.takes_text() && is_text_key(ks) {
+                return false;
+            }
             let Some(keys) = nvim_key(ks) else { return false };
             return self.vim_input(&keys, window, cx);
         }
@@ -344,6 +368,23 @@ impl DocView {
             return self.reader_key(key, window, cx);
         }
         false
+    }
+
+    /// Text from macOS's text input while Vim has the editor: typed, from an
+    /// input method, a dead key or press-and-hold. Typed into Neovim;
+    /// what's still being composed is shown in the status bar.
+    fn vim_text_input(&mut self, input: TextInput, window: &mut Window, cx: &mut Context<Self>) {
+        match input {
+            TextInput::Insert(text) => {
+                self.vim.composing = None;
+                if !text.is_empty() {
+                    let keys = escape(&text).replace('\n', "<CR>");
+                    self.vim_input(&keys, window, cx);
+                }
+            }
+            TextInput::Mark(text) => self.vim.composing = (!text.is_empty()).then_some(text),
+        }
+        cx.notify();
     }
 
     /// A reading key that goes to Vim (`:`, Ctrl-W, Ctrl-G in the preview).
@@ -708,6 +749,22 @@ impl DocView {
         let available = cx.try_global::<NvimHost>().is_none_or(|h| h.failed.is_none());
         let readonly = self.settings.vim_enabled && available;
         self.editor.update(cx, |e, cx| e.set_readonly(readonly, cx));
+        // Text input comes to Vim while it has the editor. The hook runs
+        // while the editor is being changed, so it waits until that's done.
+        if readonly != self.vim.text_input_hooked {
+            self.vim.text_input_hooked = readonly;
+            self.vim.composing = None;
+            let hook: Option<TextInputHook> = readonly.then(|| {
+                let view = cx.entity().downgrade();
+                Rc::new(move |input: TextInput, window: &mut Window, cx: &mut App| {
+                    let view = view.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = view.update(cx, |d, cx| d.vim_text_input(input, window, cx));
+                    });
+                }) as TextInputHook
+            });
+            self.editor.update(cx, |e, _| e.set_text_input_hook(hook));
+        }
         // Redraw whatever was drawn before (a position nothing has).
         self.block_cursor_at = Some(usize::MAX..usize::MAX);
         self.sync_vim_cursor(cx);
@@ -801,6 +858,10 @@ impl DocView {
         } else {
             self.vim.pending_keys().to_string()
         };
+        // An input method's text, until it's typed.
+        if let Some(composing) = &self.vim.composing {
+            return Some(VimStatus { mode, text: composing.clone().into(), command_line_after: None });
+        }
         let text = self
             .vim_message
             .as_ref()
@@ -876,6 +937,20 @@ mod key_tests {
 
     fn ks(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke { modifiers, key: key.into(), key_char: key_char.map(Into::into) }
+    }
+
+    #[test]
+    fn text_keys_go_through_text_input() {
+        use super::is_text_key;
+        assert!(is_text_key(&ks("a", Some("a"), Modifiers::none())));
+        assert!(is_text_key(&ks("A", Some("A"), Modifiers::shift())));
+        assert!(is_text_key(&ks("space", Some(" "), Modifiers::none())));
+        assert!(is_text_key(&ks("e", None, Modifiers { alt: true, ..Default::default() })), "a dead key");
+        assert!(!is_text_key(&ks("a", Some("a"), Modifiers::control())));
+        assert!(!is_text_key(&ks("v", Some("v"), Modifiers::command())));
+        assert!(!is_text_key(&ks("escape", None, Modifiers::none())));
+        assert!(!is_text_key(&ks("enter", Some("\n"), Modifiers::none())), "control characters are keys");
+        assert!(!is_text_key(&ks("tab", Some("\t"), Modifiers::none())));
     }
 
     #[test]

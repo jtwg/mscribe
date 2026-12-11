@@ -759,3 +759,52 @@ fn a_mouse_selection_is_visual_mode(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Text from macOS's text input (an input method, a dead key) goes to
+/// Neovim once it's typed; while it's being composed, the status bar
+/// shows it.
+#[gpui_kit::test]
+fn input_methods_type_into_vim(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    use gpui_kit::EntityInputHandler as _;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("ime");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "x\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("i", window, cx);
+        assert_eq!(d.vim.mode, Mode::Insert);
+        // A dead key (Option-E), then E.
+        d.editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "´", None, window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.vim_status().unwrap().text.as_ref(), "´", "being composed");
+        assert_eq!(d.editor.read(cx).value().as_ref(), "x\n", "not in the text yet");
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "é", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "éx\n");
+        assert_eq!(d.vim.composing, None);
+        // An input method: composed, then committed; and "<" typed as is.
+        d.editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "か", None, window, cx));
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "漢字<", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "é漢字<x\n");
+        d.vim_input("<Esc>", window, cx);
+        assert_eq!(d.vim.mode, Mode::Normal);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

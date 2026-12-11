@@ -78,7 +78,7 @@ dd37a083d98fa3dc7e9a12fcb77c5c5e8ee613dce8be6e60a1750e6551a6159e  ./src/input/ba
 d3640ef9eb579b2cfa9ec99f64aa3ef6660909041097ca4e06fb8f0c98e24bdf  ./src/input/base/rope_ext.rs
 e27dcde643ed47e68e150f531ee37523f3b396a2056f94c7da60077f9fef40b1  ./src/input/base/selection.rs
 c3dc2bc163bca7bf4ff211efa2638113349839ec14fbbd16776874dc03028417  ./src/input/base/spelling.rs
-8e9d4eeddda51b4c6866a89e5fb3797974a32952986c4b28db1b828ce0c7f947  ./src/input/base/state.rs
+c48b79abcdf8bc4c723175c1a0502c20788da4661cd372869b805f1ad2a91f38  ./src/input/base/state.rs
 f3ce6360d1824e735a0297bd70dab129dfe1f8a9830be9fdd79d40020471ec90  ./src/input/base/tab_stops.rs
 38258e52bad19102873d932768ba4b00abff93feeae5d3566b04093756fd577d  ./src/input/base/token_presentation.rs
 f1aef256360c9e6a9c63091ead1e09d5ea0ba9d375a2fd8e633295d95eadc1c1  ./src/input/base/touch.rs
