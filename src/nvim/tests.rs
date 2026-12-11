@@ -181,8 +181,8 @@ fn the_view_follows_the_editor() {
     s.delete_buffer(buf);
 }
 
-/// The `+` and `*` registers are the clipboard mscribe gives Neovim, and
-/// what's copied to them comes back to mscribe.
+/// The `+` and `*` registers, and plain yanks, deletes and puts, are the
+/// clipboard mscribe gives Neovim; what's copied comes back to mscribe.
 #[test]
 fn the_plus_and_star_registers_are_the_clipboard() {
     let Some(mut s) = session() else { return };
@@ -193,9 +193,13 @@ fn the_plus_and_star_registers_are_the_clipboard() {
     assert_eq!(s.take_copied().as_deref(), Some("one"));
     s.input(buf, "j\"*yy", &mut tick).unwrap();
     assert_eq!(s.take_copied().as_deref(), Some("three\n"), "a line, with its line break");
-    // Plain yanks stay in Neovim.
-    s.input(buf, "yy", &mut tick).unwrap();
-    assert_eq!(s.take_copied(), None);
+    // Plain yanks and deletes too.
+    s.input(buf, "gg$yb", &mut tick).unwrap();
+    assert_eq!(s.take_copied().as_deref(), Some("tw"));
+    // `yb` left the cursor on the "t".
+    s.input(buf, "x", &mut tick).unwrap();
+    assert_eq!(s.take_copied().as_deref(), Some("t"));
+    s.input(buf, "u", &mut tick).unwrap();
     // Text ending in a line break pastes as lines, other text where the cursor is.
     s.set_clipboard("pasted\n").unwrap();
     s.input(buf, "gg\"+p", &mut tick).unwrap();
@@ -206,5 +210,21 @@ fn the_plus_and_star_registers_are_the_clipboard() {
     s.set_clipboard("a\r\nb\r\n").unwrap();
     s.input(buf, "G\"+p", &mut tick).unwrap();
     assert_eq!(s.text(buf).unwrap(), "Xone two\npasted\nthree\na\nb");
+    s.delete_buffer(buf);
+}
+
+/// Plain `p` pastes what's on the clipboard, even after a yank in Vim.
+#[test]
+fn plain_put_pastes_the_clipboard() {
+    let Some(mut s) = session() else { return };
+    let buf = s.create_buffer("one", None).unwrap();
+    s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    s.input(buf, "yiw", &mut tick).unwrap();
+    s.take_copied();
+    // Something else copied in another app.
+    s.set_clipboard("two").unwrap();
+    s.input(buf, "$p", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "onetwo");
     s.delete_buffer(buf);
 }

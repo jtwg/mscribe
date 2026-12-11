@@ -152,7 +152,7 @@ o.swapfile = false; o.backup = false; o.writebackup = false; o.undofile = false
 o.modeline = false; o.exrc = false; o.secure = true
 o.wrap = false; o.showcmd = true; o.ruler = false; o.more = false
 o.belloff = 'all'; o.shortmess = o.shortmess .. 'IcFsW'
-o.clipboard = ''; o.mouse = ''; o.autoread = false
+o.clipboard = 'unnamedplus'; o.mouse = ''; o.autoread = false
 o.shiftwidth = 2; o.tabstop = 4; o.expandtab = false; o.fixendofline = false
 o.undolevels = 1000; o.hlsearch = false; o.incsearch = true
 -- The window is the whole screen, sized to the lines the editor shows (no
@@ -162,7 +162,8 @@ o.laststatus = 0; o.cmdheight = 0; o.scrolloff = 0; o.sidescrolloff = 0
 
 local function tell(action) vim.rpcnotify(chan, 'mscribe', action, vim.api.nvim_get_current_buf()) end
 
--- The + and * registers are the macOS clipboard: mscribe hands Neovim the
+-- The + and * registers are the macOS clipboard, and with 'unnamedplus'
+-- so are plain yanks, deletes and puts: mscribe hands Neovim the
 -- clipboard's text before each key, and puts what's copied on it.
 _G.mscribe_clip = { {}, 'v' }
 local function copy(lines, regtype)
