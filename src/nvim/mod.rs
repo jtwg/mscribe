@@ -94,6 +94,8 @@ pub enum Request {
     FocusRight,
     FocusOther,
     SplitRight,
+    /// A split above and below, which mscribe doesn't do.
+    SplitBelow,
     /// A write somewhere other than the document's own file.
     RefusedWrite,
 }
@@ -165,7 +167,8 @@ local actions = {
   qa = 'quit', qall = 'quit', quita = 'quit', quitall = 'quit', cq = 'quit',
   ['qa!'] = 'force_quit', ['qall!'] = 'force_quit', ['quitall!'] = 'force_quit',
   wqa = 'save_quit', wqall = 'save_quit', xa = 'save_quit', xall = 'save_quit',
-  sp = 'split', split = 'split', vs = 'split', vsplit = 'split', new = 'split', vne = 'split', vnew = 'split',
+  vs = 'split', vsplit = 'split', vne = 'split', vnew = 'split',
+  sp = 'split_below', split = 'split_below', new = 'split_below',
   on = 'none', only = 'none',
 }
 vim.keymap.set('c', '<CR>', function()
@@ -186,7 +189,9 @@ end
 for _, k in ipairs({ 'h', '<C-h>', '<Left>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('focus_left') end) end
 for _, k in ipairs({ 'l', '<C-l>', '<Right>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('focus_right') end) end
 for _, k in ipairs({ 'w', 'W', 'p', '<C-w>', '<C-p>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('focus_other') end) end
-for _, k in ipairs({ 'v', '<C-v>', 's', '<C-s>', 'n', '<C-n>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('split') end) end
+for _, k in ipairs({ 'v', '<C-v>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('split') end) end
+-- mscribe splits side by side only.
+for _, k in ipairs({ 's', 'S', '<C-s>', 'n', '<C-n>' }) do vim.keymap.set('n', '<C-w>' .. k, function() tell('split_below') end) end
 
 -- Show buffer `buf` in the one window, which can't then switch to another.
 function _G.mscribe_show(buf)
@@ -480,6 +485,7 @@ impl Session {
                         "focus_right" => Request::FocusRight,
                         "focus_other" => Request::FocusOther,
                         "split" => Request::SplitRight,
+                        "split_below" => Request::SplitBelow,
                         "refused_write" => Request::RefusedWrite,
                         _ => continue,
                     };

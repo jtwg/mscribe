@@ -460,6 +460,11 @@ impl DocView {
             Request::FocusRight => Command::FocusSide(Side::Right),
             Request::FocusOther => Command::FocusSide(Side::Other),
             Request::SplitRight => Command::SplitRight,
+            Request::SplitBelow => {
+                self.vim_message = Some("mscribe splits side by side only: Ctrl-W v".into());
+                cx.notify();
+                return;
+            }
             Request::RefusedWrite => {
                 self.vim_message = Some("mscribe writes only this document, to its own file (:w)".into());
                 cx.notify();

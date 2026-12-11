@@ -106,6 +106,9 @@ fn writing_quitting_and_splitting_go_to_mscribe() {
         ("ZQ", Request::ForceQuit),
         ("<C-w>v", Request::SplitRight),
         (":vsplit<CR>", Request::SplitRight),
+        ("<C-w>s", Request::SplitBelow),
+        (":split<CR>", Request::SplitBelow),
+        (":new<CR>", Request::SplitBelow),
         ("<C-w>h", Request::FocusLeft),
         ("<C-w>w", Request::FocusOther),
     ];
