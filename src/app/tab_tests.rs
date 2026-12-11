@@ -652,3 +652,36 @@ fn dont_save_on_an_untitled_last_tab_closes_the_window(cx: &mut TestAppContext) 
     let open = cx.cx.update(|cx| cx.windows().contains(&handle));
     assert!(!open, "the window closes");
 }
+
+/// Visual block through the document view: Ctrl-V, then `I` types on
+/// every line; the block is drawn while selecting.
+#[gpui_kit::test]
+fn visual_block_through_the_editor(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("vblock");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        for key in ["<C-v>", "j", "j"] {
+            d.vim_input(key, window, cx);
+        }
+        assert_eq!(d.vim.mode, Mode::VisualBlock, "status: {:?}", d.vim_status().map(|s| s.text));
+        assert_eq!(d.vim_block_for_tests(), vec![0..1, 4..5, 8..9]);
+        for key in ["I", "-", " ", "<Esc>"] {
+            d.vim_input(key, window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "- one\n- two\n- three\n");
+        assert_eq!(d.vim.mode, Mode::Normal);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

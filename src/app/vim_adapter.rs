@@ -267,6 +267,11 @@ impl DocView {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn vim_block_for_tests(&self) -> Vec<Range<usize>> {
+        self.vim.block.clone()
+    }
+
     /// The `:` and `/` history, newest last.
     #[cfg(test)]
     pub(super) fn vim_history_for_tests(&mut self, cx: &mut App) -> Vec<String> {
@@ -536,7 +541,8 @@ impl DocView {
         let available = cx.try_global::<NvimHost>().is_none_or(|h| h.failed.is_none());
         let readonly = self.settings.vim_enabled && available;
         self.editor.update(cx, |e, cx| e.set_readonly(readonly, cx));
-        self.block_cursor_at = None;
+        // Redraw whatever was drawn before (a position nothing has).
+        self.block_cursor_at = Some(usize::MAX..usize::MAX);
         self.sync_vim_cursor(cx);
     }
 
@@ -553,11 +559,13 @@ impl DocView {
             c..if end > c { end } else { (c + 1).min(text.len()).max(c) }
         });
         let block = if on { self.vim.block.clone() } else { Vec::new() };
-        if want == self.block_cursor_at && block.is_empty() && self.block_drawn == 0 {
+        // Only when something moved: setting the decorations changes the
+        // editor, which calls this again.
+        if want == self.block_cursor_at && block == self.block_drawn {
             return;
         }
         self.block_cursor_at = want.clone();
-        self.block_drawn = block.len();
+        self.block_drawn = block.clone();
         let caret = cx.theme().caret.opacity(0.45);
         let selection = cx.theme().selection;
         let mut decorations: Vec<RangeDecoration> = block
