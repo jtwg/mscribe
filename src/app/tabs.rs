@@ -657,17 +657,16 @@ impl MainWindow {
     }
 
     /// The tab bar of group `g`, with the view controls of its active
-    /// document on the right. The tabs show when there's more than one, or
-    /// more than one group.
+    /// document on the right. A lone document has its tab too, so the bar
+    /// doesn't change shape as tabs come and go.
     pub(super) fn render_tab_bar(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (bar_bg, active_bg, border, muted, hover) =
             (theme.title_bar, theme.background, theme.border, theme.muted_foreground, theme.secondary_hover);
         let group = &self.groups[g];
         let focused = g == self.focused_group;
-        let show_tabs = group.tabs.len() > 1 || self.groups.len() > 1;
         let mut tabs = Vec::new();
-        for (ix, doc) in group.tabs.iter().enumerate().filter(|_| show_tabs) {
+        for (ix, doc) in group.tabs.iter().enumerate() {
             let (title, dirty) = {
                 let d = doc.read(cx);
                 (SharedString::from(crate::links::display_safe(&d.title())), d.dirty)
