@@ -14,12 +14,12 @@
 use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle, TextDecoration};
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle, Rope, RopeExt as _, TextDecoration};
 use gpui_kit::*;
 
 use super::Save;
 use super::doc::{DocEvent, DocView};
-use crate::nvim::{self, Mode, Request, Screen, Session, State};
+use crate::nvim::{self, Change, Mode, Request, Screen, Session, State};
 use crate::settings::Layout;
 use crate::vim::{Command, Key, Side};
 
@@ -63,8 +63,8 @@ pub(super) struct VimDoc {
     /// Its Neovim buffer: (session generation, buffer).
     buf: Option<(u64, i64)>,
     tick: u64,
-    /// The text both sides last agreed on.
-    synced: Option<String>,
+    /// The text both sides last agreed on (a rope: copying it is cheap).
+    synced: Option<Rope>,
     /// Where Neovim last put the cursor; the editor's cursor elsewhere
     /// means it was moved outside Vim (a click), so Neovim's moves to it.
     cursor: Option<usize>,
@@ -329,7 +329,7 @@ impl DocView {
     ) -> bool {
         let (text, editor_cursor) = {
             let e = self.editor.read(cx);
-            (e.value().to_string(), e.cursor())
+            (e.text().clone(), e.cursor())
         };
         let file = self.file.clone();
         let dirty = self.dirty;
@@ -340,7 +340,7 @@ impl DocView {
         let result = cx.default_global::<NvimHost>().session().and_then(|s| {
             // This document's buffer, made (again, if Neovim restarted).
             if doc.buf.is_none_or(|(g, _)| g != s.generation) {
-                let buf = s.create_buffer(&text, file.as_deref())?;
+                let buf = s.create_buffer(&text.to_string(), file.as_deref())?;
                 doc.buf = Some((s.generation, buf));
                 doc.tick = s.tick(buf);
                 doc.synced = Some(text.clone());
@@ -352,13 +352,16 @@ impl DocView {
             // in the middle of a command.
             let between_commands = !doc.pending && !doc.mode.is_typing() && !doc.mode.is_visual();
             if between_commands || !s.is_current(buf) {
-                if doc.synced.as_deref() != Some(text.as_str()) {
-                    s.set_text(buf, &text)?;
+                if doc.synced.as_ref() != Some(&text) {
+                    s.set_text(buf, &text.to_string())?;
                     doc.tick = s.tick(buf);
                     doc.synced = Some(text.clone());
                 }
                 let moved = doc.cursor != Some(editor_cursor);
-                let cursor = moved.then(|| nvim::line_col_of(&text, editor_cursor));
+                let cursor = moved.then(|| {
+                    let point = text.offset_to_point(editor_cursor);
+                    (point.row, point.column)
+                });
                 // The editor scrolled, or was resized, since.
                 let new_view = view.filter(|v| doc.view != Some(*v));
                 s.prepare(buf, cursor, (doc.modified != Some(dirty)).then_some(dirty), new_view)?;
@@ -404,17 +407,28 @@ impl DocView {
         self.vim.mode = state.mode;
         self.vim.pending = state.blocking;
         self.vim_message = self.vim.screen.message.clone().map(|m| crate::links::display_safe(&m).into());
-        if let Some(new) = state.text {
-            let old = self.editor.read(cx).value().to_string();
-            if old != new {
-                let (range, with) = crate::vim::diff_edit(&old, &new);
-                self.editor.update(cx, |e, cx| {
-                    e.set_selected_range(range, cx);
-                    e.replace(with, window, cx);
-                });
+        match state.change {
+            Some(Change::Text(new)) => {
+                let old = self.editor.read(cx).value().to_string();
+                if old != new {
+                    let (range, with) = crate::vim::diff_edit(&old, &new);
+                    self.replace_for_vim(range, &with, window, cx);
+                }
             }
-            self.vim.synced = Some(new);
+            Some(Change::Lines { edits, eol }) => {
+                for edit in &edits {
+                    let (range, with) = {
+                        let text = self.editor.read(cx).text();
+                        // Neovim's lines: a final line break ends the last.
+                        let lines = text.lines_len() - usize::from(eol);
+                        nvim::edit_range(edit, text.len(), lines, eol, |k| text.line_start_offset(k))
+                    };
+                    self.replace_for_vim(range, &with, window, cx);
+                }
+            }
+            None => {}
         }
+        self.vim.synced = Some(self.editor.read(cx).text().clone());
         if !state.blocking {
             // Neovim scrolled (`zz`, Ctrl-E, a jump): the editor too, rather
             // than just showing the cursor.
@@ -422,8 +436,8 @@ impl DocView {
             if let Some(view) = self.vim.view.as_mut() {
                 view.0 = state.top;
             }
-            let text = self.editor.read(cx).value().to_string();
-            let cursor = nvim::offset_of(&text, state.cursor.0, state.cursor.1);
+            let text = self.editor.read(cx).text().clone();
+            let cursor = offset_in(&text, state.cursor.0, state.cursor.1);
             self.vim.cursor = Some(cursor);
             self.vim_head = cursor;
             self.vim.block.clear();
@@ -431,10 +445,10 @@ impl DocView {
                 .visual
                 .iter()
                 .map(|&(line, start, end)| {
-                    let from = nvim::offset_of(&text, line, start);
+                    let from = offset_in(&text, line, start);
                     let to = match end {
-                        Some(end) => nvim::offset_of(&text, line, end).max(from),
-                        None => nvim::line_end(&text, line),
+                        Some(end) => offset_in(&text, line, end).max(from),
+                        None => text.line_end_offset(line),
                     };
                     from..to
                 })
@@ -480,6 +494,21 @@ impl DocView {
         }
         self.apply_vim_mode(cx);
         cx.notify();
+    }
+
+    /// Replace `range` with `with` in the editor, for Neovim (only when
+    /// it differs, so the document isn't marked changed for nothing).
+    fn replace_for_vim(&mut self, range: Range<usize>, with: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let same = {
+            let text = self.editor.read(cx).text();
+            range.end <= text.len() && text.slice(range.clone()) == with
+        };
+        if !same {
+            self.editor.update(cx, |e, cx| {
+                e.set_selected_range(range, cx);
+                e.replace(with.to_string(), window, cx);
+            });
+        }
     }
 
     /// The editor's view: the first source line wholly shown and how many
@@ -715,6 +744,14 @@ pub(super) struct VimStatus {
 
 /// The line and column (from 1; the column in characters) of byte `offset`,
 /// and the number of lines, using the rope's index rather than the text.
+/// The byte offset of `line` (from 0), byte `col`, kept inside the line and
+/// on a character boundary.
+fn offset_in(text: &Rope, line: usize, col: usize) -> usize {
+    let start = text.line_start_offset(line);
+    let at = (start + col).min(text.line_end_offset(line));
+    text.floor_char_boundary(at)
+}
+
 pub(super) fn line_col(rope: &gpui_kit::component::input::Rope, offset: usize) -> (usize, usize, usize) {
     use gpui_kit::component::input::RopeExt as _;
     let position = rope.offset_to_position(offset);

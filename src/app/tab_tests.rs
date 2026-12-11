@@ -685,3 +685,36 @@ fn visual_block_through_the_editor(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// How long a Vim key takes through the document view on a large document
+/// (run by hand: `cargo test vim_large_document_timing -- --ignored --nocapture`).
+#[gpui_kit::test]
+#[ignore]
+fn vim_large_document_timing(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("vimlarge");
+    let file = dir.join("doc.md");
+    let text: String = (0..50_000).map(|n| format!("Line {n} of a long document, with some words in it.\n")).collect();
+    std::fs::write(&file, &text).unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("25000G", window, cx);
+        for (label, key) in [("edit (x)", "x"), ("move (j)", "j"), ("insert a letter", "ia")] {
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                d.vim_input(key, window, cx);
+            }
+            eprintln!("{label}: {:?} per key", t.elapsed() / 10);
+        }
+        d.vim_input("<Esc>", window, cx);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

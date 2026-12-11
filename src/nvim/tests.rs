@@ -236,3 +236,80 @@ fn plain_put_pastes_the_clipboard() {
     assert_eq!(s.take_copied().as_deref(), Some("onetwo"), "\"+ still does");
     s.delete_buffer(buf);
 }
+
+/// How long a key that changes a large document takes (run by hand:
+/// `cargo test large_document_timing -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn large_document_timing() {
+    let Some(mut s) = session() else { return };
+    for lines in [1_000usize, 10_000, 50_000] {
+        let text: String = (0..lines).map(|n| format!("Line {n} of a long document, with some words in it.\n")).collect();
+        let buf = s.create_buffer(&text, None).unwrap();
+        s.prepare(buf, Some((lines / 2, 0)), Some(false), None).unwrap();
+        let mut tick = s.tick(buf);
+        let t = Instant::now();
+        let n = 20;
+        for _ in 0..n {
+            let state = s.input(buf, "x", &mut tick).unwrap();
+            assert!(state.change.is_some());
+        }
+        let per_key = t.elapsed() / n;
+        let t = Instant::now();
+        let moved = s.input(buf, "j", &mut tick).unwrap();
+        assert!(moved.change.is_none());
+        eprintln!("{lines} lines ({} KB): edit {per_key:?}, move {:?}", text.len() / 1024, t.elapsed());
+        s.delete_buffer(buf);
+    }
+}
+
+/// `text` with `change` applied, as the editor applies it.
+fn apply(text: &str, change: &Change) -> String {
+    match change {
+        Change::Text(new) => new.clone(),
+        Change::Lines { edits, eol } => {
+            let mut text = text.to_string();
+            for edit in edits {
+                // As the editor counts: "a\n" is one line ending in a line
+                // break, or two (the second empty) if the text doesn't end in one.
+                let lines = text.matches('\n').count() + 1 - usize::from(*eol);
+                let starts: Vec<usize> = std::iter::once(0)
+                    .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                    .collect();
+                let (range, with) = edit_range(edit, text.len(), lines, *eol, |k| starts[k]);
+                text.replace_range(range, &with);
+            }
+            text
+        }
+    }
+}
+
+/// Line by line, the changes Neovim reports rebuild its text exactly:
+/// every kind of edit, at the start, middle and end, with and without a
+/// final line break.
+#[test]
+fn line_changes_rebuild_the_text() {
+    let Some(mut s) = session() else { return };
+    let texts = ["one\ntwo\nthree\n", "one\ntwo\nthree", "", "\n", "solo", "a\n\nb\n\n"];
+    let keys = [
+        "x", "dd", "Gdd", "ggdG", "Go4<Esc>", "ggOzero<Esc>", "yyGp", "yyggP", "Jx", "GJ", "ix<CR>y<Esc>",
+        "A<CR><CR><Esc>", "G$a<CR>end<Esc>", ":%s/o/0/g<CR>", ":g/t/d<CR>", "ddu", "ddu<C-r>", "Gddu",
+        "ggVGd", "ggVGyP", "<C-v>GI- <Esc>", "ggcGnew<Esc>", ">>", "Gx", "GA!<Esc>", ":$d<CR>", ":1d<CR>",
+        "3ix<Esc>", "qaA.<Esc>jq9@a", "GddGdd", "ggJJJJ",
+    ];
+    for text in texts {
+        for key in keys {
+            let buf = s.create_buffer(text, None).unwrap();
+            s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
+            let mut tick = s.tick(buf);
+            let mut mine = text.to_string();
+            let state = s.input(buf, key, &mut tick).unwrap();
+            if let Some(change) = &state.change {
+                mine = apply(&mine, change);
+            }
+            let theirs = s.text(buf).unwrap();
+            assert_eq!(mine, theirs, "{text:?} after {key:?}");
+            s.delete_buffer(buf);
+        }
+    }
+}

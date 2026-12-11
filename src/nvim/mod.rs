@@ -20,6 +20,71 @@ use rmpv::Value;
 
 use rpc::Rpc;
 
+/// Lines `first..last` (from 0, `last` exclusive) of a buffer became
+/// `lines`, as Neovim reports a change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineEdit {
+    pub first: usize,
+    pub last: usize,
+    pub lines: Vec<String>,
+}
+
+/// How a buffer's text changed after a key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// The lines that changed, in order (most keys). `eol`: whether the
+    /// text ends with a line break, which they don't change.
+    Lines { edits: Vec<LineEdit>, eol: bool },
+    /// The whole text, when going by lines would be slower or unsure.
+    Text(String),
+}
+
+/// More line changes than this from one key, and the whole text comes
+/// instead (`:g/…/d` on a long document, say).
+const MAX_LINE_EDITS: usize = 100;
+
+/// Where `edit` lands in a text with `lines` lines (as Neovim counts them)
+/// and `len` bytes, ending in a line break if `eol`; `line_start(k)` is
+/// where line `k` starts, for `k < lines`. The byte range to replace, and
+/// with what.
+pub fn edit_range(
+    edit: &LineEdit,
+    len: usize,
+    lines: usize,
+    eol: bool,
+    line_start: impl Fn(usize) -> usize,
+) -> (std::ops::Range<usize>, String) {
+    // Think of the text as if it always ended in a line break, so every
+    // line, the last too, is its text and a line break.
+    let virtual_len = if eol { len } else { len + 1 };
+    let start = |k: usize| if k >= lines { virtual_len } else { line_start(k) };
+    let (a, b) = (start(edit.first), start(edit.last.max(edit.first)));
+    // Every line deleted leaves one, empty (Neovim reports no lines).
+    let empty = [String::new()];
+    let new_lines = if edit.lines.is_empty() && edit.first == 0 && edit.last >= lines { &empty[..] } else { &edit.lines[..] };
+    let mut with = String::new();
+    for line in new_lines {
+        with.push_str(line);
+        with.push('\n');
+    }
+    if eol || b < virtual_len {
+        return (a..b, with);
+    }
+    // Up to the end of a text with no final line break: that line break
+    // isn't there to replace, so leave it off the new text too.
+    if !with.is_empty() {
+        with.pop();
+        if a > len {
+            // Lines added after the last.
+            return (len..len, format!("\n{with}"));
+        }
+        (a..len, with)
+    } else {
+        // Lines deleted to the end: the line break before them goes too.
+        (a.saturating_sub(1)..len, with)
+    }
+}
+
 /// Neovim's state after a key, as the editor needs it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -32,8 +97,8 @@ pub struct State {
     /// Visual mode's selection: per line, (line, start byte, end byte
     /// exclusive); `None` for the end means to the end of the line.
     pub visual: Vec<(usize, usize, Option<usize>)>,
-    /// The buffer's text, when it changed.
-    pub text: Option<String>,
+    /// How the buffer's text changed, if it did.
+    pub change: Option<Change>,
     /// The line (from 0) at the top of Neovim's window.
     pub top: usize,
 }
@@ -136,6 +201,12 @@ pub struct Session {
     copied: Option<String>,
     /// Whether plain yanks, deletes and puts use the clipboard.
     unnamed: bool,
+    /// Each buffer's line changes not yet read, and whether its text ends
+    /// with a line break, as last read.
+    edits: std::collections::HashMap<i64, Vec<LineEdit>>,
+    eol: std::collections::HashMap<i64, bool>,
+    /// Buffers whose changes went unreported: their whole text comes next.
+    stale: std::collections::HashSet<i64>,
 }
 
 /// How long to wait for Neovim to finish with keys before taking it that
@@ -254,7 +325,7 @@ function _G.mscribe_state(buf)
       end
     end
   end
-  return { vim.api.nvim_buf_get_changedtick(buf), cur[1], cur[2], mode, regions, vim.fn.line('w0') }
+  return { vim.api.nvim_buf_get_changedtick(buf), cur[1], cur[2], mode, regions, vim.fn.line('w0'), vim.bo[buf].endofline }
 end
 "#;
 
@@ -288,6 +359,9 @@ impl Session {
             clipboard: None,
             copied: None,
             unnamed: false,
+            edits: Default::default(),
+            eol: Default::default(),
+            stale: Default::default(),
         };
         session.drain(Duration::ZERO);
         Ok(session)
@@ -310,10 +384,15 @@ impl Session {
             vec![buffer(id), name.into()],
         )?;
         self.set_text(id, text)?;
+        // Report its changes, line by line.
+        self.rpc.call("nvim_buf_attach", vec![buffer(id), false.into(), Value::Map(vec![])])?;
         Ok(id)
     }
 
     pub fn delete_buffer(&mut self, buf: i64) {
+        self.edits.remove(&buf);
+        self.eol.remove(&buf);
+        self.stale.remove(&buf);
         let _ = self.rpc.call("nvim_buf_delete", vec![buffer(buf), Value::Map(vec![("force".into(), true.into())])]);
     }
 
@@ -332,6 +411,11 @@ impl Session {
              vim.bo[b].endofline = eol",
             vec![buffer(buf), Value::Array(lines.into_iter().map(Value::from).collect()), eol.into()],
         )?;
+        // Its line changes are mscribe's own: forget them.
+        self.drain(Duration::ZERO);
+        self.edits.remove(&buf);
+        self.stale.remove(&buf);
+        self.eol.insert(buf, eol);
         Ok(())
     }
 
@@ -477,16 +561,27 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default();
-        let text = if new_tick != *tick {
+        // The line changes are in by now: Neovim sends them as it makes
+        // them, before answering.
+        self.drain(Duration::ZERO);
+        let eol = a.get(6).and_then(Value::as_bool).unwrap_or(false);
+        let edits = self.edits.remove(&buf).unwrap_or_default();
+        let change = if new_tick != *tick {
             *tick = new_tick;
-            Some(self.text(buf)?)
+            let was_eol = self.eol.insert(buf, eol);
+            if self.stale.remove(&buf) || was_eol != Some(eol) || edits.len() > MAX_LINE_EDITS {
+                Some(Change::Text(self.text(buf)?))
+            } else if edits.is_empty() {
+                None
+            } else {
+                Some(Change::Lines { edits, eol })
+            }
         } else {
             None
         };
         self.mode = mode;
-        self.drain(Duration::ZERO);
         let top = a.get(5).and_then(Value::as_u64).unwrap_or(1).saturating_sub(1) as usize;
-        Ok(State { mode, blocking: false, cursor: (line, col), visual, text, top })
+        Ok(State { mode, blocking: false, cursor: (line, col), visual, change, top })
     }
 
     /// The buffer's whole text.
@@ -590,6 +685,30 @@ impl Session {
                         _ => continue,
                     };
                     self.requests.push((buf, request));
+                }
+                "nvim_buf_lines_event" => {
+                    // [buffer, changedtick, first, last, lines, more]
+                    let buf = args.first().and_then(|v| v.as_i64().or_else(|| ext_handle(v))).unwrap_or(0);
+                    let first = args.get(2).and_then(Value::as_i64).unwrap_or(-1);
+                    let last = args.get(3).and_then(Value::as_i64).unwrap_or(-1);
+                    let lines: Option<Vec<String>> = args
+                        .get(4)
+                        .and_then(Value::as_array)
+                        .map(|l| l.iter().map(|v| v.as_str().map(String::from)).collect::<Option<_>>())
+                        .unwrap_or(None);
+                    match lines {
+                        Some(lines) if first >= 0 && last >= first => {
+                            let edit = LineEdit { first: first as usize, last: last as usize, lines };
+                            self.edits.entry(buf).or_default().push(edit);
+                        }
+                        _ => {
+                            self.stale.insert(buf);
+                        }
+                    }
+                }
+                "nvim_buf_detach_event" => {
+                    let buf = args.first().and_then(|v| v.as_i64().or_else(|| ext_handle(v))).unwrap_or(0);
+                    self.stale.insert(buf);
                 }
                 "clipboard" => {
                     let lines: Vec<&str> = args
