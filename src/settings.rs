@@ -130,16 +130,14 @@ pub fn app_dir() -> PathBuf {
 /// imported themes, in `themes/`, stay.)
 const SAVED_STATE: [&str; 3] = ["settings.json", "session.json", "vim_history.json"];
 
-/// Delete the saved settings, windows and Vim history, so the next start
-/// is as after installing.
-pub fn forget_saved_state() {
-    forget_saved_state_in(&app_dir());
+/// Delete the saved settings, windows and Vim history, so mscribe starts
+/// on its defaults. Returns what couldn't be deleted, with why.
+pub fn forget_saved_state() -> Vec<String> {
+    forget_saved_state_in(&app_dir())
 }
 
-fn forget_saved_state_in(dir: &std::path::Path) {
-    for name in SAVED_STATE {
-        let _ = std::fs::remove_file(dir.join(name));
-    }
+fn forget_saved_state_in(dir: &std::path::Path) -> Vec<String> {
+    SAVED_STATE.iter().filter_map(|name| crate::fsutil::remove_if_present(&dir.join(name)).err()).collect()
 }
 
 impl Settings {
@@ -202,7 +200,8 @@ mod tests {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
         std::fs::write(dir.join("themes/gruvbox.terminal"), "theme").unwrap();
-        forget_saved_state_in(&dir);
+        assert!(forget_saved_state_in(&dir).is_empty());
+        assert!(forget_saved_state_in(&dir).is_empty(), "already gone is fine");
         for name in SAVED_STATE {
             assert!(!dir.join(name).exists(), "{name} should be gone");
         }

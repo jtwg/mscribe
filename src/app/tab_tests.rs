@@ -601,3 +601,25 @@ fn open_takes_several_files(cx: &mut TestAppContext) {
     assert_eq!(files, vec![Some(a), Some(b)]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Security review: "Don't Save" in a quit or reset that's then cancelled
+/// leaves the changes unsaved and asked about next time, not marked saved.
+#[gpui_kit::test]
+fn dont_save_in_a_cancelled_quit_keeps_the_changes_unsaved(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    type_unsaved(&view, "work in progress", cx);
+    let doc = front(&view, cx);
+    // As "Don't Save" leaves it, partway through.
+    doc.update(cx, |d, _| d.discard_chosen = true);
+    view.read_with(cx, |this, cx| {
+        assert!(this.any_dirty(cx), "still unsaved");
+        assert!(this.unasked(cx).is_none(), "not asked about again in the same quit");
+    });
+    // Cancelled; the next quit, reset or close starts afresh.
+    view.update(cx, |this, cx| this.forget_discard_choices(cx));
+    view.read_with(cx, |this, cx| assert_eq!(this.unasked(cx), Some(doc.clone())));
+    // An edit after "Don't Save" is asked about too.
+    doc.update(cx, |d, _| d.discard_chosen = true);
+    type_unsaved(&view, "more work", cx);
+    view.read_with(cx, |this, cx| assert_eq!(this.unasked(cx), Some(doc.clone())));
+}

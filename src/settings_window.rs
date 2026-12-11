@@ -25,11 +25,12 @@ const IMPORT_THEME_HELP: &str = "Change mscribe's colors to those of a macOS Ter
      select a profile, then ⋯ › Export…";
 
 /// Beside Reset mscribe….
-const RESET_HINT: &str = "Return every setting to how it was when mscribe was installed. Imported themes are kept.";
+const RESET_HINT: &str =
+    "Return every setting to its default and forget the sidebar\u{2019}s folders. Imported themes are kept.";
 
 /// The Reset mscribe… confirmation.
-const RESET_DETAIL: &str = "Every setting goes back to how it was when mscribe was installed, every window closes, \
-     and the sidebar's folders are removed. Imported themes are kept. Your files aren't changed.";
+const RESET_DETAIL: &str = "Every setting goes back to its default, every window closes, and the sidebar\u{2019}s \
+     folders and Vim history are forgotten. Imported themes are kept, and your files aren\u{2019}t changed.";
 
 /// A font in a picker, drawn in its own typeface.
 #[derive(Clone)]
@@ -167,23 +168,9 @@ impl SettingsWindow {
         }
     }
 
-    /// Close Settings, if it's open (Reset mscribe…).
-    pub fn close(cx: &mut App) {
-        if let Some(handle) = cx.try_global::<SettingsWindowHandle>().and_then(|h| h.0) {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
-        cx.set_global(SettingsWindowHandle(None));
-    }
-
-    /// Reset mscribe…: confirm, then put everything back as after installing.
+    /// Reset mscribe…: confirm, then every setting back to its default.
     fn confirm_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = window.prompt(
-            PromptLevel::Warning,
-            "Reset mscribe?",
-            Some(RESET_DETAIL),
-            &["Reset", "Cancel"],
-            cx,
-        );
+        let rx = window.prompt(PromptLevel::Warning, "Reset mscribe?", Some(RESET_DETAIL), &["Reset", "Cancel"], cx);
         cx.spawn(async move |_, cx| {
             if rx.await == Ok(0) {
                 cx.update(|cx| cx.defer(crate::app::reset_all));

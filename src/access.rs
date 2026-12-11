@@ -207,12 +207,13 @@ pub fn forget(path: &Path, cx: &mut App) {
     }
 }
 
-/// Forget every bookmark and end all access (Reset mscribe…).
-pub fn forget_all(cx: &mut App) {
+/// Forget every bookmark and end all access (Reset mscribe…). Returns
+/// why the saved bookmarks couldn't be deleted, if they couldn't.
+pub fn forget_all(cx: &mut App) -> Option<String> {
     let store = cx.default_global::<AccessStore>();
     store.active.clear();
     store.bookmarks.clear();
-    let _ = std::fs::remove_file(path());
+    crate::fsutil::remove_if_present(&path()).err()
 }
 
 impl AccessStore {

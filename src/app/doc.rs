@@ -58,6 +58,10 @@ pub(super) struct DocView {
     pub(super) file: Option<PathBuf>,
     /// Whether the editor's text differs from the file on disk.
     pub(super) dirty: bool,
+    /// "Don't Save" was chosen for it in the quit, reset or window close
+    /// under way: that goes on to the next document, but the changes are
+    /// kept, still unsaved, in case it's cancelled (security review).
+    pub(super) discard_chosen: bool,
     /// The file's text as last loaded or saved; `None` when it isn't on disk
     /// (a new document, or one deleted by another app).
     pub(super) disk_text: Option<String>,
@@ -150,6 +154,7 @@ impl DocView {
         let mut this = Self {
             file: None,
             dirty: false,
+            discard_chosen: false,
             disk_text: None,
             disk_notice: None,
             editor,
@@ -430,6 +435,8 @@ impl DocView {
         if self.loading {
             return;
         }
+        // Changed since "Don't Save": ask again.
+        self.discard_chosen = false;
         let text = self.editor.read(cx).value();
         let dirty = match &self.disk_text {
             Some(disk) => text.as_ref() != disk.as_str(),
@@ -894,9 +901,10 @@ impl DocView {
             let Ok(answer) = rx.await else { return };
             this.update_in(cx, |this, window, cx| match labels.get(answer).copied() {
                 Some("Save") => this.save_then(window, cx, then),
+                // Not marked saved: if what this is part of (quitting, say)
+                // is cancelled later, the changes are still asked about.
                 Some("Don't Save") => {
-                    this.dirty = false;
-                    cx.emit(DocEvent::Changed);
+                    this.discard_chosen = true;
                     then(this, window, cx);
                 }
                 Some(l) if l.starts_with("Review") => this.review_before_save(Box::new(then), window, cx),

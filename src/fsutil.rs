@@ -5,6 +5,16 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+/// Delete the file at `path`; one that's already gone is fine. On failure,
+/// a line naming the file and why, to show the user.
+pub fn remove_if_present(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
 /// Write `contents` to `path` so that the file is always either the old
 /// version or the new one, never half-written: write a temporary file next
 /// to it, flush it to disk, then rename it over the original.

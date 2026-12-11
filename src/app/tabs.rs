@@ -187,6 +187,20 @@ impl MainWindow {
         self.all_docs().any(|d| d.read(cx).dirty)
     }
 
+    /// A document with unsaved changes not yet asked about ("Don't Save"
+    /// not chosen for it in what's under way).
+    pub(super) fn unasked(&self, cx: &App) -> Option<Entity<DocView>> {
+        self.all_docs().find(|d| d.read(cx).dirty && !d.read(cx).discard_chosen).cloned()
+    }
+
+    /// Start asking afresh: "Don't Save" answers from a quit, reset or
+    /// close that was cancelled no longer count.
+    pub(super) fn forget_discard_choices(&self, cx: &mut App) {
+        for doc in self.all_docs().cloned().collect::<Vec<_>>() {
+            doc.update(cx, |d, _| d.discard_chosen = false);
+        }
+    }
+
     /// The tab showing `path`: in the focused group first, then any group.
     pub(super) fn tab_with_file(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
         let in_group = |g: usize| {
@@ -502,10 +516,15 @@ impl MainWindow {
     }
 
     /// Ask about unsaved changes in every document, one after another, then
-    /// `then`.
+    /// `then`; Cancel stops.
     pub(super) fn confirm_discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>, then: WindowThen) {
-        let dirty = self.all_docs().find(|d| d.read(cx).dirty).cloned();
-        let Some(doc) = dirty else {
+        self.forget_discard_choices(cx);
+        self.confirm_discard_rest(window, cx, then);
+    }
+
+    /// As `confirm_discard_all`, for the documents not asked about yet.
+    pub(super) fn confirm_discard_rest(&mut self, window: &mut Window, cx: &mut Context<Self>, then: WindowThen) {
+        let Some(doc) = self.unasked(cx) else {
             then(self, window, cx);
             return;
         };
@@ -515,7 +534,7 @@ impl MainWindow {
         let main = cx.entity().downgrade();
         doc.update(cx, |d, cx| {
             d.confirm_discard(window, cx, move |_, window, cx| {
-                then_in_window(main, window, cx, move |this, window, cx| this.confirm_discard_all(window, cx, then));
+                then_in_window(main, window, cx, move |this, window, cx| this.confirm_discard_rest(window, cx, then));
             })
         });
     }
