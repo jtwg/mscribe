@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use super::{
     AddFolder, DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
-    editor_language, find, review, scroll_sync,
+    file_language, find, review, scroll_sync,
 };
 use crate::disk::{self, DiskAction};
 use crate::fonts;
@@ -127,7 +127,8 @@ impl DocView {
         let settings = shared.settings;
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
-                .language("markdown")
+                // Plain text until it has a name (see `set_kind`).
+                .language("text")
                 .soft_wrap(settings.wrap_lines)
                 .line_number(settings.show_line_numbers)
         });
@@ -155,7 +156,7 @@ impl DocView {
             preview,
             preview_scroll: ScrollHandle::new(),
             pending_anchor: None,
-            plain_text: false,
+            plain_text: true,
             loading: false,
             vim: super::vim_adapter::new_vim(),
             vim_head: 0,
@@ -253,13 +254,36 @@ impl DocView {
         }
     }
 
+    /// Markdown (with its preview) or other text, and the editor's
+    /// colouring, from the file's name; for a script with no telling name,
+    /// from its `#!` line.
+    pub(super) fn set_kind(&mut self, path: &Path, text: &str, cx: &mut Context<Self>) {
+        self.plain_text = !library::is_markdown(path);
+        let language = file_language(path, text);
+        self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
+    }
+
+    /// The file has a new name (renamed, moved, or saved for the first
+    /// time): its kind follows it, so `notes.md` renamed `notes.c` loses the
+    /// preview and is coloured as C.
+    fn renamed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let text = self.editor.read(cx).value().to_string();
+        self.set_kind(path, &text, cx);
+        self.sync_preview(cx);
+    }
+
     /// A file or folder was moved or renamed: follow it if it's (or holds)
     /// this document's file.
     pub(super) fn path_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         if let Some(file) = self.file.clone()
             && let Ok(rest) = file.strip_prefix(from)
         {
-            self.file = Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+            let moved = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+            self.renamed(&moved, cx);
+            self.file = Some(moved);
             cx.emit(DocEvent::FileChanged);
             cx.emit(DocEvent::Changed);
         }
@@ -365,11 +389,8 @@ impl DocView {
         self.loading = false;
         match read {
             Ok(text) => {
-                // Markdown gets the preview; other text files open editor-only.
-                self.plain_text = !library::is_markdown(&path);
-                let language = editor_language(&path);
                 self.forget_matches_before_text_change(cx);
-                self.editor.update(cx, |e, cx| e.set_highlighter(language, cx));
+                self.set_kind(&path, &text, cx);
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document starts in Normal mode; command history carries over.
                 let (ex, search) =
@@ -503,11 +524,11 @@ impl DocView {
         self.file = None;
         self.disk_text = None;
         self.disk_notice = None;
-        self.plain_text = false;
+        self.plain_text = true;
         self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
             e.set_value("", window, cx);
-            e.set_highlighter("markdown", cx);
+            e.set_highlighter("text", cx);
         });
         self.dirty = false;
         self.sync_preview(cx);
@@ -780,6 +801,7 @@ impl DocView {
             cx.notify();
             return;
         }
+        self.renamed(&path, cx);
         self.file = Some(path);
         self.save_then(window, cx, then);
     }
@@ -805,7 +827,7 @@ impl DocView {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| crate::settings::app_dir().join("../../../Documents"));
-            let rx = cx.prompt_for_new_path(&dir, Some("Untitled.md"));
+            let rx = cx.prompt_for_new_path(&dir, Some("Untitled"));
             // The panel doesn't block the window; `this` is this document,
             // whichever tab is in front when it closes.
             cx.spawn_in(window, async move |this, cx| {

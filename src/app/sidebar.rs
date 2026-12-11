@@ -178,7 +178,9 @@ impl MainWindow {
     }
 
     fn new_file(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let path = unique_path(&dir, "Untitled", Some("md"));
+        // No extension: it's whatever it's named (the whole name is
+        // selected, so typing main.c gives main.c).
+        let path = unique_path(&dir, "Untitled", None);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => {
                 self.expanded.insert(dir);

@@ -438,7 +438,8 @@ impl MainWindow {
 
     fn on_disk_change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         // Sidebar: rescan folders where Markdown files or folders changed.
-        let relevant = |p: &PathBuf| library::is_text_name(p) || p.is_dir() || !p.exists();
+        // Files with no extension may be text (checked by the rescan).
+        let relevant = |p: &PathBuf| library::is_text_name(p) || p.extension().is_none() || p.is_dir() || !p.exists();
         for ix in 0..self.folders.len() {
             let root = self.folders[ix].path.clone();
             let hit = match &change {
@@ -1014,10 +1015,43 @@ fn editor_language(path: &Path) -> &'static str {
     }
 }
 
+/// The editor's colouring for a file: by its name, else (a script with no
+/// telling name) by the program its `#!` line runs.
+fn file_language(path: &Path, text: &str) -> &'static str {
+    match editor_language(path) {
+        "text" => shebang_language(text).unwrap_or("text"),
+        language => language,
+    }
+}
+
+/// The language of a script from its first line, `#!/bin/sh` or
+/// `#!/usr/bin/env python3` say.
+fn shebang_language(text: &str) -> Option<&'static str> {
+    let line = text.lines().next()?.strip_prefix("#!")?;
+    let mut words = line.split_whitespace();
+    let mut program = words.next()?.rsplit('/').next()?;
+    // `env` runs the next word that isn't an option or a setting.
+    if program == "env" {
+        program = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+    }
+    // python3.12 → python, perl5 → perl.
+    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    Some(match name {
+        "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" | "csh" | "tcsh" => "bash",
+        "python" | "pypy" => "python",
+        "node" | "nodejs" | "deno" | "bun" => "javascript",
+        "ruby" => "ruby",
+        "php" => "php",
+        "lua" | "luajit" => "lua",
+        "make" | "gmake" => "make",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod language_tests {
     // Explicit imports: `super::*` would bring in gpui_kit's `test` macro.
-    use super::editor_language;
+    use super::{editor_language, file_language};
     use std::path::Path;
 
     #[test]
@@ -1048,5 +1082,25 @@ mod language_tests {
         ] {
             assert_eq!(editor_language(Path::new(name)), lang, "{name}");
         }
+    }
+
+    #[test]
+    fn scripts_get_their_language_from_the_first_line() {
+        for (first_line, lang) in [
+            ("#!/bin/sh", "bash"),
+            ("#!/bin/bash -e", "bash"),
+            ("#!/usr/bin/env python3", "python"),
+            ("#!/usr/bin/env -S python3.12 -u", "python"),
+            ("#!/usr/bin/env FOO=1 node", "javascript"),
+            ("#! /usr/bin/ruby", "ruby"),
+            ("#!/usr/bin/perl", "text"),
+            ("# not a shebang", "text"),
+            ("", "text"),
+        ] {
+            let text = format!("{first_line}\necho hi\n");
+            assert_eq!(file_language(Path::new("deploy"), &text), lang, "{first_line:?}");
+        }
+        // A telling name wins over the first line.
+        assert_eq!(file_language(Path::new("notes.md"), "#!/bin/sh\n"), "markdown");
     }
 }

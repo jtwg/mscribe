@@ -230,6 +230,27 @@ pub fn is_text_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| TEXT_NAMES.contains(&n))
 }
 
+/// Whether a file with no telling name is text: empty, or its first
+/// kilobyte has no NUL bytes and is UTF-8 (a script called `deploy`, a new
+/// `Untitled`). Programs and other binaries have NULs early on. Reads the
+/// file, so only from the background scan.
+pub fn looks_like_text(path: &Path) -> bool {
+    use std::io::Read as _;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::with_capacity(1024);
+    if file.take(1024).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if head.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(&head) {
+        Ok(_) => true,
+        // Cut off in the middle of a character at the end is still text.
+        Err(e) => e.error_len().is_none(),
+    }
+}
+
 /// Folder extensions macOS treats as packages: apps, installers, plug-ins
 /// and the like. They look like folders but open as a single item, and
 /// opening one can launch or install something.
@@ -345,7 +366,7 @@ fn read_level(dir: &Path, show_hidden: bool, cancel: &AtomicBool) -> Vec<Node> {
             // Listed even with no text files in it: left out, a folder looked
             // like a missing one.
             folders.push(Node { name, path, kind: NodeKind::Folder, children: Vec::new(), loaded: false });
-        } else if is_text_name(&path) {
+        } else if is_text_name(&path) || (meta.is_file() && path.extension().is_none() && looks_like_text(&path)) {
             files.push(Node { name, path, kind: NodeKind::File, children: Vec::new(), loaded: false });
         }
     }
@@ -395,6 +416,22 @@ mod tests {
 
     fn names(node: &Node) -> Vec<&str> {
         node.children.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    #[test]
+    fn files_with_no_extension_are_listed_when_they_are_text() {
+        let root = temp_tree("extensionless");
+        fs::write(root.join("Untitled"), "").unwrap();
+        fs::write(root.join("deploy"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::write(root.join("program"), b"\xcf\xfa\xed\xfe\x07\x00\x00\x01").unwrap();
+        fs::write(root.join("latin1"), b"caf\xe9 au lait").unwrap();
+        // UTF-8 cut off mid-character at the 1 KB mark is still text.
+        let mut long = "a".repeat(1023).into_bytes();
+        long.extend("é".as_bytes());
+        fs::write(root.join("long"), long).unwrap();
+        let tree = scan(&root, false, &HashSet::new(), &no_cancel());
+        assert_eq!(names(&tree), ["deploy", "long", "Untitled"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

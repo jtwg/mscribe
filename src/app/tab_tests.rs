@@ -554,3 +554,30 @@ fn closing_the_last_tab_empties_it(cx: &mut TestAppContext) {
     assert!(!open, "closing the empty tab closes the window");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A document's kind follows its name: renamed from .md to .c it loses the
+/// preview; an untitled document (plain text) saved as .md gets it.
+#[gpui_kit::test]
+fn a_documents_kind_follows_its_name(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let dir = temp_dir("kind");
+    let notes = dir.join("notes.md");
+    std::fs::write(&notes, "int main;").unwrap();
+    view.update_in(cx, |this, window, cx| this.open_path(notes.clone(), window, cx));
+    let doc = front(&view, cx);
+    assert!(doc.read_with(cx, |d, _| !d.plain_text), "notes.md is Markdown");
+    let renamed = dir.join("notes.c");
+    std::fs::rename(&notes, &renamed).unwrap();
+    let (from, to) = (notes.clone(), renamed.clone());
+    view.update_in(cx, move |this, window, cx| this.path_moved(&from, &to, window, cx));
+    assert!(doc.read_with(cx, |d, _| d.plain_text), "notes.c has no preview");
+
+    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
+    type_unsaved(&view, "int x;", cx);
+    let draft = front(&view, cx);
+    assert!(draft.read_with(cx, |d, _| d.plain_text), "an untitled document is plain text");
+    let target = dir.join("draft.md");
+    draft.update_in(cx, move |d, window, cx| d.finish_save_as(target, window, cx, |_, _, _| {}));
+    assert!(draft.read_with(cx, |d, _| !d.plain_text), "saved as draft.md it's Markdown");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
