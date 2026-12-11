@@ -151,7 +151,7 @@ impl MainWindow {
 
         // The folders open last time, else every sidebar folder.
         let expanded = match &settings.open_folders {
-            Some(open) => open.iter().filter(|p| settings.folders.iter().any(|f| p.starts_with(f))).cloned().collect(),
+            Some(open) => kept_open_folders(open, &settings.folders).into_iter().collect(),
             None => settings.folders.iter().cloned().collect(),
         };
         let folders = settings.folders.iter().map(|p| Folder::new(p.clone())).collect();
@@ -703,14 +703,11 @@ impl MainWindow {
         self.broadcast_settings(cx);
     }
 
-    /// The open folders inside sidebar folders, sorted, at most
-    /// `MAX_OPEN_FOLDERS` (a damaged settings file can't ask for more).
+    /// The open folders inside sidebar folders, to save (see
+    /// `kept_open_folders`).
     fn open_folders(&self) -> Vec<PathBuf> {
-        let mut open: Vec<PathBuf> =
-            self.expanded.iter().filter(|p| self.folders.iter().any(|f| p.starts_with(&f.path))).cloned().collect();
-        open.sort();
-        open.truncate(MAX_OPEN_FOLDERS);
-        open
+        let roots: Vec<PathBuf> = self.folders.iter().map(|f| f.path.clone()).collect();
+        kept_open_folders(self.expanded.iter(), &roots)
     }
 
     // ---- Rendering -------------------------------------------------------
@@ -1050,6 +1047,24 @@ fn editor_language(path: &Path) -> &'static str {
 /// The most sidebar folders remembered as open.
 const MAX_OPEN_FOLDERS: usize = 2000;
 
+/// The open folders worth keeping, as saved and as loaded: inside a sidebar
+/// folder, by a plain path (no `..`, which `starts_with` would let out of
+/// it), sorted, at most `MAX_OPEN_FOLDERS` (a damaged settings file can't
+/// ask for more).
+fn kept_open_folders<'a>(open: impl IntoIterator<Item = &'a PathBuf>, roots: &[PathBuf]) -> Vec<PathBuf> {
+    use std::path::Component;
+    let mut kept: Vec<PathBuf> = open
+        .into_iter()
+        .filter(|p| p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))))
+        .filter(|p| roots.iter().any(|r| p.starts_with(r)))
+        .cloned()
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept.truncate(MAX_OPEN_FOLDERS);
+    kept
+}
+
 /// The editor's colouring for a file: by its name, else (a script with no
 /// telling name) by the program its `#!` line runs.
 fn file_language(path: &Path, text: &str) -> &'static str {
@@ -1104,9 +1119,20 @@ fn sidebar_shows_change(path: &Path, root: &Path, show_hidden: bool, expanded: &
 #[cfg(test)]
 mod language_tests {
     // Explicit imports: `super::*` would bring in gpui_kit's `test` macro.
-    use super::{editor_language, file_language, sidebar_shows_change};
+    use super::{MAX_OPEN_FOLDERS, editor_language, file_language, kept_open_folders, sidebar_shows_change};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+
+    /// Security review: remembered open folders are capped when loaded as
+    /// well as saved, and none leaves its sidebar folder by `..`.
+    #[test]
+    fn remembered_open_folders_stay_inside_and_are_capped() {
+        let roots = [PathBuf::from("/notes")];
+        let open = [PathBuf::from("/notes/a"), PathBuf::from("/notes/../etc"), PathBuf::from("/elsewhere")];
+        assert_eq!(kept_open_folders(&open, &roots), [PathBuf::from("/notes/a")]);
+        let many: Vec<PathBuf> = (0..MAX_OPEN_FOLDERS + 10).map(|i| PathBuf::from(format!("/notes/{i}"))).collect();
+        assert_eq!(kept_open_folders(&many, &roots).len(), MAX_OPEN_FOLDERS);
+    }
 
     /// Security review: git's own files, and files with no extension in
     /// closed folders, don't rescan the sidebar.
