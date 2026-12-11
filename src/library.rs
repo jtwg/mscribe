@@ -230,13 +230,29 @@ pub fn is_text_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| TEXT_NAMES.contains(&n))
 }
 
-/// Whether a file with no telling name is text: empty, or its first
+/// A file with no extension is listed if it's empty or its first
 /// kilobyte has no NUL bytes and is UTF-8 (a script called `deploy`, a new
 /// `Untitled`). Programs and other binaries have NULs early on. Reads the
-/// file, so only from the background scan.
+/// file, so only from the background scan, and only a regular file already
+/// on this Mac: a cloud file that isn't downloaded is skipped (reading it
+/// would download it), and the file is opened without following a symlink
+/// and without waiting, so one swapped for a symlink or a named pipe after
+/// it was looked at can't hang the scan or reach a device.
 pub fn looks_like_text(path: &Path) -> bool {
     use std::io::Read as _;
-    let Ok(file) = std::fs::File::open(path) else { return false };
+    use std::os::macos::fs::MetadataExt as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.is_file() || meta.st_flags() & SF_DATALESS != 0 {
+        return false;
+    }
+    let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOFOLLOW).open(path) else {
+        return false;
+    };
+    // What was opened, not what was looked at before.
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.st_flags() & SF_DATALESS == 0) {
+        return false;
+    }
     let mut head = Vec::with_capacity(1024);
     if file.take(1024).read_to_end(&mut head).is_err() {
         return false;
@@ -250,6 +266,14 @@ pub fn looks_like_text(path: &Path) -> bool {
         Err(e) => e.error_len().is_none(),
     }
 }
+
+/// macOS `open(2)` flags (`<sys/fcntl.h>`): don't wait (a named pipe with no
+/// writer), and don't follow a symlink.
+const O_NONBLOCK: i32 = 0x0004;
+const O_NOFOLLOW: i32 = 0x0100;
+/// `st_flags` (`<sys/stat.h>`): the file's contents are in the cloud, not
+/// on this Mac.
+const SF_DATALESS: u32 = 0x4000_0000;
 
 /// Folder extensions macOS treats as packages: apps, installers, plug-ins
 /// and the like. They look like folders but open as a single item, and
@@ -431,6 +455,21 @@ mod tests {
         fs::write(root.join("long"), long).unwrap();
         let tree = scan(&root, false, &HashSet::new(), &no_cancel());
         assert_eq!(names(&tree), ["deploy", "long", "Untitled"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Security review: a named pipe or a symlink, swapped in after the
+    /// scan looked, is neither waited on nor followed.
+    #[test]
+    fn pipes_and_symlinks_are_not_read() {
+        let root = temp_tree("pipes");
+        fs::write(root.join("deploy"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(root.join("deploy"), root.join("link")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(root.join("pipe")).status().unwrap();
+        assert!(made.success());
+        assert!(looks_like_text(&root.join("deploy")));
+        assert!(!looks_like_text(&root.join("link")), "a symlink isn't followed");
+        assert!(!looks_like_text(&root.join("pipe")), "a pipe returns at once, unread");
         let _ = fs::remove_dir_all(&root);
     }
 

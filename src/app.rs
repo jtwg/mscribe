@@ -8,6 +8,7 @@ mod reader;
 mod review;
 mod scroll_sync;
 mod sidebar;
+
 #[cfg(test)]
 mod tab_tests;
 mod tabs;
@@ -438,17 +439,17 @@ impl MainWindow {
 
     fn on_disk_change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         // Sidebar: rescan folders where Markdown files or folders changed.
-        // Files with no extension may be text (checked by the rescan).
-        let relevant = |p: &PathBuf| library::is_text_name(p) || p.extension().is_none() || p.is_dir() || !p.exists();
-        for ix in 0..self.folders.len() {
-            let root = self.folders[ix].path.clone();
-            let hit = match &change {
+        let (show_hidden, expanded) = (self.settings.show_hidden_files, &self.expanded);
+        let relevant = |p: &PathBuf, root: &Path| sidebar_shows_change(p, root, show_hidden, expanded);
+        let rescan: Vec<usize> = (self.folders.iter().enumerate())
+            .filter(|(_, f)| match &change {
                 Change::Everything => true,
-                Change::Paths(paths) => paths.iter().any(|p| p.starts_with(&root) && relevant(p)),
-            };
-            if hit {
-                self.rescan(ix, cx);
-            }
+                Change::Paths(paths) => paths.iter().any(|p| p.starts_with(&f.path) && relevant(p, &f.path)),
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        for ix in rescan {
+            self.rescan(ix, cx);
         }
 
         // Every open document checks its own file.
@@ -1048,11 +1049,55 @@ fn shebang_language(text: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether a change at `path`, under the sidebar folder `root`, can change
+/// what the sidebar shows, so the folder is rescanned. Files with no
+/// extension may be text (checked by the rescan), when the sidebar would
+/// show them: in the folder itself or an open one. Hidden paths count only
+/// while hidden files are shown, so git's own files (in .git, changing on
+/// every git command) don't rescan.
+fn sidebar_shows_change(path: &Path, root: &Path, show_hidden: bool, expanded: &HashSet<PathBuf>) -> bool {
+    let hidden = path
+        .strip_prefix(root)
+        .is_ok_and(|rel| rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')));
+    if hidden && !show_hidden {
+        return false;
+    }
+    let extensionless_shown =
+        path.extension().is_none() && path.parent().is_some_and(|dir| dir == root || expanded.contains(dir));
+    library::is_text_name(path) || extensionless_shown || path.is_dir() || !path.exists()
+}
+
 #[cfg(test)]
 mod language_tests {
     // Explicit imports: `super::*` would bring in gpui_kit's `test` macro.
-    use super::{editor_language, file_language};
-    use std::path::Path;
+    use super::{editor_language, file_language, sidebar_shows_change};
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    /// Security review: git's own files, and files with no extension in
+    /// closed folders, don't rescan the sidebar.
+    #[test]
+    fn only_changes_the_sidebar_shows_rescan_it() {
+        let root = std::env::temp_dir().join(format!("mscribe-rescan-{}", std::process::id()));
+        let expanded: HashSet<PathBuf> = [root.join("open")].into_iter().collect();
+        for rel in
+            ["notes.md", "deploy", "open/deploy", "closed/deploy", ".git/index", ".git/ORIG_HEAD", ".git/notes.md"]
+        {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), "x").unwrap();
+        }
+        let rescans =
+            |rel: &str, show_hidden: bool| sidebar_shows_change(&root.join(rel), &root, show_hidden, &expanded);
+        assert!(rescans("notes.md", false));
+        assert!(rescans("deploy", false), "no extension, in the folder itself");
+        assert!(rescans("open/deploy", false), "no extension, in an open folder");
+        assert!(!rescans("closed/deploy", false), "no extension, in a closed folder");
+        for git in [".git/index", ".git/ORIG_HEAD", ".git/index.lock", ".git/notes.md"] {
+            assert!(!rescans(git, false), "{git}");
+        }
+        assert!(rescans(".git/notes.md", true), "hidden files shown");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn files_get_their_language() {
