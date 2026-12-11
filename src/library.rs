@@ -246,9 +246,13 @@ pub fn looks_like_text(path: &Path) -> bool {
     if !meta.is_file() || meta.st_flags() & SF_DATALESS != 0 {
         return false;
     }
-    let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOFOLLOW).open(path) else {
-        return false;
-    };
+    // Through the folder's real path (its own symlinks, such as /tmp,
+    // resolved now), then following no symlink anywhere on the way: a
+    // folder swapped for a symlink after this makes the open fail.
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    let Ok(dir) = std::fs::canonicalize(dir) else { return false };
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOFOLLOW_ANY).open(dir.join(name));
+    let Ok(file) = opened else { return false };
     // What was opened, not what was looked at before.
     if !file.metadata().is_ok_and(|m| m.is_file() && m.st_flags() & SF_DATALESS == 0) {
         return false;
@@ -268,9 +272,10 @@ pub fn looks_like_text(path: &Path) -> bool {
 }
 
 /// macOS `open(2)` flags (`<sys/fcntl.h>`): don't wait (a named pipe with no
-/// writer), and don't follow a symlink.
+/// writer), and follow no symlink in any part of the path (macOS 11 and
+/// later).
 const O_NONBLOCK: i32 = 0x0004;
-const O_NOFOLLOW: i32 = 0x0100;
+const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
 /// `st_flags` (`<sys/stat.h>`): the file's contents are in the cloud, not
 /// on this Mac.
 const SF_DATALESS: u32 = 0x4000_0000;
@@ -470,6 +475,12 @@ mod tests {
         assert!(looks_like_text(&root.join("deploy")));
         assert!(!looks_like_text(&root.join("link")), "a symlink isn't followed");
         assert!(!looks_like_text(&root.join("pipe")), "a pipe returns at once, unread");
+        // The temporary folder is itself under a symlink (/var → /private/var):
+        // the folder's own symlinks are fine, but not one in the file's place.
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::write(root.join("real/notes"), "text").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
+        assert!(looks_like_text(&root.join("real/notes")));
         let _ = fs::remove_dir_all(&root);
     }
 

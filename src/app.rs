@@ -8,7 +8,6 @@ mod reader;
 mod review;
 mod scroll_sync;
 mod sidebar;
-
 #[cfg(test)]
 mod tab_tests;
 mod tabs;
