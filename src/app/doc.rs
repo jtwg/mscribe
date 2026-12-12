@@ -662,19 +662,14 @@ impl DocView {
                 });
             }
             LinkTarget::Anchor(anchor) => match anchor_action(self.file.as_deref(), source.as_deref()) {
-                AnchorAction::Jump => {
-                    // A heading in this document: a place to come back from.
-                    self.remember_place(cx);
-                    self.jump_to_anchor(&anchor, window, cx)
-                }
+                AnchorAction::Jump => self.jump_from_here(&anchor, window, cx),
                 AnchorAction::Open(path) => cx.emit(DocEvent::Open { path, anchor: Some(anchor) }),
                 AnchorAction::Nothing => {}
             },
             LinkTarget::Markdown { path, anchor } => {
                 if self.file.as_ref() == Some(&path) {
                     if let Some(anchor) = anchor {
-                        self.remember_place(cx);
-                        self.jump_to_anchor(&anchor, window, cx);
+                        self.jump_from_here(&anchor, window, cx);
                     }
                 } else {
                     cx.emit(DocEvent::Open { path, anchor });
@@ -774,6 +769,15 @@ impl DocView {
     }
 
     /// Scroll the preview to a heading and put the editor cursor on it.
+    /// A link to a heading in this document: if there is one, where it was
+    /// read from goes in the history first (Back returns there).
+    fn jump_from_here(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if links::find_heading(&self.editor.read(cx).value(), anchor).is_some() {
+            self.remember_place(cx);
+        }
+        self.jump_to_anchor(anchor, window, cx);
+    }
+
     pub(super) fn jump_to_anchor(&mut self, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value();
         let Some(offset) = links::find_heading(&text, anchor) else {

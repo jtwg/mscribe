@@ -1317,6 +1317,11 @@ fn back_returns_to_where_you_were(cx: &mut TestAppContext) {
         let after = top(&view, cx);
         assert!((after - before).abs() < 2.0, "{layout:?}: back where it was ({before} → {after})");
     }
+    // A link to a heading that isn't there: nothing to go back to.
+    let before = front(&view, cx).read_with(cx, |d, _| d.back.len());
+    front(&view, cx).update_in(cx, |d, window, cx| d.follow_link("#no-such-heading", window, cx));
+    cx.run_until_parked();
+    assert_eq!(front(&view, cx).read_with(cx, |d, _| d.back.len()), before, "no place for a missing heading");
     // A heading in the same document: Back returns to the top, Forward to
     // the heading.
     front(&view, cx).update_in(cx, |d, window, cx| {
