@@ -986,7 +986,12 @@ fn undo_trash_without_focus(cx: &mut TestAppContext) {
     let file = dir.join("note.md");
     std::fs::write(&file, "keep").unwrap();
     let (view, cx) = window(cx);
-    view.update_in(cx, |_, window, cx| window.blur(cx));
+    // As the app has them: app-wide actions, and this as a document window.
+    cx.update(|_, cx| super::register_app_actions(cx));
+    view.update_in(cx, |_, window, cx| {
+        super::windows::register(window.window_handle(), cx.entity().downgrade(), cx);
+        window.blur(cx);
+    });
     let f = file.clone();
     view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
     cx.run_until_parked();
