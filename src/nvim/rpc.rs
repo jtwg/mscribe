@@ -10,6 +10,7 @@ use std::io::{BufReader, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,10 @@ pub struct Rpc {
     stdin: Arc<Mutex<BufWriter<ChildStdin>>>,
     next_id: u32,
     responses: Receiver<(u32, Value, Value)>,
+    /// Neovim is waiting for mscribe to answer one of its requests, which
+    /// may take a while (macOS asking whether mscribe may read the
+    /// clipboard); Neovim answers nothing until then.
+    answering: Arc<AtomicBool>,
     pub notifications: Receiver<(String, Vec<Value>)>,
 }
 
@@ -78,6 +83,8 @@ impl Rpc {
         let mut child = command.spawn().map_err(|e| format!("Couldn't start Neovim: {e}"))?;
         let stdin = Arc::new(Mutex::new(BufWriter::new(child.stdin.take().ok_or("no stdin")?)));
         let answers = stdin.clone();
+        let answering = Arc::new(AtomicBool::new(false));
+        let busy = answering.clone();
         let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
         let (rtx, responses) = mpsc::channel();
         let (ntx, notifications) = mpsc::channel();
@@ -90,12 +97,15 @@ impl Rpc {
                         Some(0) if a.len() == 4 => {
                             let method = a[2].as_str().unwrap_or("");
                             let args = a[3].as_array().map(Vec::as_slice).unwrap_or_default();
+                            busy.store(true, Ordering::SeqCst);
                             let (err, result) = match handler(method, args) {
                                 Ok(result) => (Value::Nil, result),
                                 Err(e) => (Value::from(e), Value::Nil),
                             };
                             let answer = Value::Array(vec![1.into(), a[1].clone(), err, result]);
-                            if write(&answers, &answer).is_err() {
+                            let written = write(&answers, &answer);
+                            busy.store(false, Ordering::SeqCst);
+                            if written.is_err() {
                                 break;
                             }
                         }
@@ -117,7 +127,7 @@ impl Rpc {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { child, stdin, next_id: 0, responses, notifications })
+        Ok(Self { child, stdin, next_id: 0, responses, answering, notifications })
     }
 
     /// Whether Neovim is still running.
@@ -146,10 +156,14 @@ impl Rpc {
         self.next_id = self.next_id.wrapping_add(1);
         let id = self.next_id;
         self.send(&Value::Array(vec![0.into(), id.into(), method.into(), Value::Array(args)]))?;
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.responses.recv_timeout(left) {
+                // Neovim is waiting on mscribe: it answers once that's done.
+                Err(RecvTimeoutError::Timeout) if self.answering.load(Ordering::SeqCst) => {
+                    deadline = Instant::now() + timeout;
+                }
                 // An answer to an earlier call that timed out: skip it.
                 Ok((got, _, _)) if got != id => continue,
                 Ok((_, err, result)) if err.is_nil() => return Ok(result),

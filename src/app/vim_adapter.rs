@@ -68,21 +68,50 @@ impl NvimHost {
     }
 }
 
+/// The clipboard's text as mscribe last read or wrote it, by the
+/// clipboard's change count then.
+static CLIPBOARD: std::sync::Mutex<Option<(isize, Option<String>)>> = std::sync::Mutex::new(None);
+
 /// The clipboard's text, for Neovim to paste (on the RPC thread, when it
 /// does). Not what a password manager or the like marks as concealed or
 /// transient (nspasteboard.org).
+///
+/// macOS may ask the user first, as this isn't ⌘V, so it's read only when
+/// it changed since mscribe last read or wrote it (the change count and
+/// the kinds of data on it can be looked at without asking). If the user
+/// says no, it isn't asked again until something else is copied.
 fn read_clipboard() -> Option<String> {
     use objc2_app_kit::NSPasteboard;
     use objc2_foundation::NSString;
     objc2::rc::autoreleasepool(|_| {
         let pasteboard = NSPasteboard::generalPasteboard();
-        let private = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"];
-        if pasteboard.types()?.iter().any(|t| private.contains(&t.to_string().as_str())) {
-            return None;
+        let count = pasteboard.changeCount();
+        let mut known = CLIPBOARD.lock().ok()?;
+        if let Some((seen, text)) = known.as_ref()
+            && *seen == count
+        {
+            return text.clone();
         }
-        // NSPasteboardTypeString.
-        pasteboard.stringForType(&NSString::from_str("public.utf8-plain-text")).map(|s| s.to_string())
+        let private = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"];
+        let text = if pasteboard.types().is_some_and(|ts| ts.iter().any(|t| private.contains(&t.to_string().as_str()))) {
+            None
+        } else {
+            // NSPasteboardTypeString.
+            pasteboard.stringForType(&NSString::from_str("public.utf8-plain-text")).map(|s| s.to_string())
+        };
+        *known = Some((count, text.clone()));
+        text
     })
+}
+
+/// What mscribe just put on the clipboard: Neovim pastes it without
+/// reading the clipboard again.
+fn wrote_clipboard(text: String) {
+    use objc2_app_kit::NSPasteboard;
+    let count = objc2::rc::autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
+    if let Ok(mut known) = CLIPBOARD.lock() {
+        *known = Some((count, Some(text)));
+    }
 }
 
 const NO_TERMINAL: &str = "mscribe's Vim has no terminal";
@@ -531,7 +560,10 @@ impl DocView {
             }
         };
         if let Some(text) = copied {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            if !cfg!(test) {
+                wrote_clipboard(text);
+            }
         }
         let lost = state.lost;
         self.show_vim_state(state, window, cx);

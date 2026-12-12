@@ -292,6 +292,26 @@ fn a_yank_then_put_in_one_go() {
     s.delete_buffer(buf);
 }
 
+/// The clipboard may take a while to read (macOS asking the user whether
+/// mscribe may): Neovim waits for it, and so does mscribe.
+#[test]
+fn a_slow_clipboard_is_waited_for() {
+    let Some(_) = session() else { return };
+    let read: ReadClipboard = Arc::new(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        Some("slow".to_string())
+    });
+    let mut s = Session::start(80, 24, read).unwrap();
+    s.use_clipboard(true).unwrap();
+    let buf = s.create_buffer("one", None).unwrap();
+    s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    let state = s.input(buf, "$p", &mut tick).unwrap();
+    assert!(state.change.is_some());
+    assert_eq!(s.text(buf).unwrap(), "oneslow");
+    s.delete_buffer(buf);
+}
+
 /// Plain `p` pastes what's on the clipboard, even after a yank in Vim;
 /// with the setting off, plain yanks stay in Neovim.
 #[test]
