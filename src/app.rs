@@ -132,6 +132,9 @@ pub struct MainWindow {
     groups: Vec<tabs::Group>,
     /// The group with the focus; its active tab is the document in front.
     focused_group: usize,
+    /// What Move to Trash moved, (from, to), most recent last: ⌘Z puts it
+    /// back, until another key is pressed.
+    trashed: Vec<(PathBuf, PathBuf)>,
 }
 
 impl MainWindow {
@@ -174,6 +177,7 @@ impl MainWindow {
             doc_subscriptions: Default::default(),
             groups: Vec::new(),
             focused_group: 0,
+            trashed: Vec::new(),
         };
         this.apply_theme(window, cx);
         let first = this.new_doc(window, cx);
@@ -814,6 +818,21 @@ impl Render for MainWindow {
             .relative()
             .key_context("MscribeWindow")
             .track_focus(&self.focus_handle)
+            // ⌘Z (Edit → Undo) right after Move to Trash puts it back, as in
+            // Finder, before the editor's undo; any other key, and undo is
+            // the editor's again.
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Undo, _, cx| {
+                if this.undo_trash(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| {
+                let m = &e.keystroke.modifiers;
+                let undo = m.platform && !m.control && !m.alt && e.keystroke.key == "z";
+                if !undo && !this.trashed.is_empty() && !matches!(e.keystroke.key.as_str(), "shift" | "cmd" | "control" | "alt" | "fn") {
+                    this.trashed.clear();
+                }
+            }))
             .on_action(cx.listener(Self::add_folder))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::import_theme))

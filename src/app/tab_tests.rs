@@ -925,3 +925,54 @@ fn gx_follows_links_by_mscribes_rules(cx: &mut TestAppContext) {
     assert!(!ran.exists(), "the script didn't run");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Move to Trash, then ⌘Z: the file is back. A folder is asked about first
+/// (Cancel leaves it), and any other key after trashing means ⌘Z is the
+/// editor's again. Uses the real Trash; everything comes back.
+#[gpui_kit::test]
+fn move_to_trash_and_undo(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Undo;
+    let dir = temp_dir("trash");
+    let file = dir.join("note.md");
+    std::fs::write(&file, "keep").unwrap();
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("sub/.hidden"), "x").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| window.focus(&this.focus_handle, cx));
+
+    // A file: no question; ⌘Z brings it back.
+    let f = file.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    assert!(!file.exists(), "trashed");
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep", "put back");
+
+    // A folder: asked first. Cancel leaves it.
+    let f = folder.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked about the folder");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(folder.exists(), "cancelled");
+    let f = folder.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!folder.exists(), "trashed");
+    let (_, in_trash) = view.read_with(cx, |this, _| this.trashed.last().cloned()).unwrap();
+    // Another key first: ⌘Z no longer puts it back.
+    cx.simulate_keystrokes("x");
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    assert!(!folder.exists(), "not put back after another key");
+    let trashed = view.read_with(cx, |this, _| this.trashed.clone());
+    assert!(trashed.is_empty());
+    // Out of the Trash again, and gone.
+    crate::trashing::put_back(&in_trash, &folder).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
