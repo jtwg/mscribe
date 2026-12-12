@@ -106,8 +106,12 @@ folder, so the pinned Rust version is used. Run `cargo fmt` before committing;
 `vendor/gpui-base` is a lightly patched copy of one GPUI Kit crate (for Split
 view's scroll sync, Vim's typing and a few fixes); `vendor/README.md` explains the
 changes. The tests for Vim mode run against Neovim, and are skipped if there's none:
-run `scripts/build-neovim.sh` first, then put `vendor/neovim/nvim/bin` on your `PATH`
-or have `nvim` installed.
+run `scripts/build-neovim.sh` first (debug builds and the tests find it in
+`vendor/neovim`), or have `nvim` installed.
+
+The help pages (Help → mscribe Help) are the Markdown files in `help/`. `install.sh`
+copies them into the app, and mscribe opens them read-only; a test checks that every
+link between them leads to a page.
 
 ## Vim mode
 
