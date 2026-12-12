@@ -50,8 +50,10 @@ macOS checks with you first. ⌘V never asks.
 - Click **Allow Paste** to put it. mscribe asks again only when something new has been
   copied, not for every `p`.
 - **To stop being asked:** open **System Settings → Privacy & Security → Paste from
-  Other Apps**, find mscribe, and allow it. mscribe appears there once macOS has asked
-  you the first time. Quit and reopen mscribe for the change to apply.
+  Other Apps**, and set the menu next to mscribe to **Allow**. (**Ask** is the usual
+  question each time; **Deny** never lets `p` put what other apps copied.) mscribe
+  appears there once macOS has asked you the first time. Quit and reopen mscribe for
+  the change to apply.
 
 ## Reading with Vim keys
 
