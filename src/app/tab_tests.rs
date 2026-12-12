@@ -1154,6 +1154,11 @@ fn help_pages_are_read_only(cx: &mut TestAppContext) {
         assert_eq!(d.file.as_deref(), Some(index.as_path()));
         assert_eq!(d.settings.layout, Layout::Read);
         assert!(d.is_help());
+        // Opened with Vim on: the editor's text input isn't hooked to Vim, or
+        // an input method's text in progress would be held for it. (The
+        // document's own note of the hook can't tell: losing it was the bug.)
+        d.editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "\u{b4}", None, window, cx));
+        assert_eq!(d.editor.read(cx).hooked_marked_text(), None, "the editor's input isn't hooked");
         // Typing changes nothing.
         d.set_layout(Layout::Edit, cx);
         d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "typed", window, cx));
