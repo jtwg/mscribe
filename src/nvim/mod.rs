@@ -320,7 +320,15 @@ end
 _G.mscribe_doc = 0
 vim.api.nvim_create_autocmd('TermOpen', {
   callback = function(a)
-    pcall(vim.fn.jobstop, vim.bo[a.buf].channel)
+    -- Killed outright by its process ID (known from the start), and its
+    -- process group: jobstop alone can miss a program still starting up.
+    local job = vim.bo[a.buf].channel
+    local ok, pid = pcall(vim.fn.jobpid, job)
+    if ok and type(pid) == 'number' and pid > 0 then
+      pcall(vim.uv.kill, pid, 'sigkill')
+      pcall(vim.uv.kill, -pid, 'sigkill')
+    end
+    pcall(vim.fn.jobstop, job)
     local doc = _G.mscribe_doc
     vim.schedule(function() vim.rpcnotify(chan, 'mscribe', 'no_terminal', doc) end)
   end,
