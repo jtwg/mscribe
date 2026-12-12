@@ -221,6 +221,17 @@ const REPO: &str = "https://github.com/jtwg/mscribe";
 /// changes.
 pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &HideApp, cx| cx.hide());
+    // ⌘Z that nothing in the window took (nothing has the focus, as after
+    // the sidebar's right-click menu): put back what Move to Trash moved in
+    // the document window in front.
+    cx.on_action(|_: &Undo, cx| {
+        let Some((handle, view)) = super::windows::front(cx) else { return };
+        // Not from another window in front (Settings, a pop-out table).
+        if cx.active_window().is_some_and(|active| active != handle) {
+            return;
+        }
+        let _ = view.update(cx, |this, cx| this.undo_trash(cx));
+    });
     cx.on_action(|_: &NewWindow, cx| {
         super::windows::open_window(None, false, cx);
     });

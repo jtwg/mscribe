@@ -35,7 +35,7 @@ pub fn front(cx: &App) -> Option<(AnyWindowHandle, WeakEntity<MainWindow>)> {
     windows.iter().find(|(h, _)| Some(*h) == active).cloned().or_else(|| windows.first().cloned())
 }
 
-fn register(handle: AnyWindowHandle, view: WeakEntity<MainWindow>, cx: &mut App) {
+pub(super) fn register(handle: AnyWindowHandle, view: WeakEntity<MainWindow>, cx: &mut App) {
     let mut windows = cx.try_global::<MainWindows>().map(|w| w.0.clone()).unwrap_or_default();
     windows.retain(|(h, v)| *h != handle && v.upgrade().is_some());
     windows.insert(0, (handle, view));

@@ -17,6 +17,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{AddFolder, MainWindow};
+
+/// How many items a folder's count before Move to Trash goes up to.
+const TRASH_COUNT_LIMIT: u64 = 100_000;
 use crate::library::{Node, NodeKind};
 use crate::links;
 
@@ -305,23 +308,93 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Move a file or folder to the Trash. Documents open from it are
-    /// cleared first, each asking about unsaved changes.
-    fn trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Move a file or folder to the Trash; ⌘Z puts it back. A folder is
+    /// asked about first, saying how much is in it: the sidebar lists only
+    /// text files, so it can look emptier than it is. Documents open from
+    /// it are cleared first, each asking about unsaved changes.
+    pub(super) fn trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::trashing::can_trash(&path) {
+            self.report(
+                format!("macOS doesn\u{2019}t allow moving \u{201c}{}\u{201d} to the Trash", Self::name_safe(&path)),
+                cx,
+            );
+            return;
+        }
+        let is_folder = path.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if !is_folder {
+            self.trash_now(path, window, cx);
+            return;
+        }
+        // Counted away from the window: a big folder takes a while.
+        let count = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { crate::trashing::count_contents(&path, TRASH_COUNT_LIMIT) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let contents = count.await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                let name = Self::name_safe(&path);
+                let detail = format!(
+                    "{}\n\nYou can put it back with \u{2318}Z.",
+                    crate::trashing::describe_contents(&contents)
+                );
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Move the folder \u{201c}{name}\u{201d} to the Trash?"),
+                    Some(&detail),
+                    &["Move to Trash", "Cancel"],
+                    cx,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(0) = answer.await {
+                        let _ = this.update_in(cx, |this, window, cx| this.trash_now(path, window, cx));
+                    }
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+
+    fn trash_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let target = path.clone();
         let go = move |this: &mut Self, _window: &mut Window, cx: &mut Context<Self>| {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
-            let mut trash = trash::TrashContext::default();
-            // The file manager API needs no permission prompt and works in the
-            // App Store sandbox (asking Finder would offer Put Back, but needs
-            // permission to control Finder).
-            trash.set_delete_method(DeleteMethod::NsFileManager);
-            match trash.delete(&path) {
-                Ok(()) => this.rescan_containing(&path, cx),
+            match crate::trashing::move_to_trash(&path) {
+                Ok(trashed) => {
+                    this.rescan_containing(&path, cx);
+                    this.status = Some(Status::info(format!(
+                        "Moved \u{201c}{}\u{201d} to the Trash: \u{2318}Z puts it back",
+                        Self::name_safe(&path)
+                    )));
+                    this.trashed.push((path, trashed));
+                    cx.notify();
+                }
                 Err(err) => this.report(format!("Couldn't move {} to the Trash: {err}", path.display()), cx),
             }
         };
         self.clear_docs_inside(target, false, window, cx, Box::new(go));
+    }
+
+    /// ⌘Z after Move to Trash: the last item trashed goes back where it was
+    /// (not over anything new there). True if there was one.
+    pub(super) fn undo_trash(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((original, trashed)) = self.trashed.pop() else {
+            return false;
+        };
+        let name = Self::name_safe(&original);
+        match crate::trashing::put_back(&trashed, &original) {
+            Ok(()) => {
+                self.rescan_containing(&original, cx);
+                self.status = Some(Status::info(format!("Put \u{201c}{name}\u{201d} back")));
+                cx.notify();
+            }
+            Err(err) => self.report(format!("Couldn't put \u{201c}{name}\u{201d} back ({err}); it's in the Trash"), cx),
+        }
+        true
+    }
+
+    fn name_safe(path: &Path) -> String {
+        crate::links::display_safe(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
     // ---- File menu: the open document ---------------------------------------
@@ -496,14 +569,18 @@ impl MainWindow {
             // Reveals the file inside its folder.
             menu.item(item("Show in Finder", Box::new(move |_, _, cx| cx.reveal_path(&p))))
         };
-        menu = menu.separator();
+        let _ = name;
         if target.is_root {
             let p = path.clone();
-            menu.item(item("Remove from Sidebar", Box::new(move |this, window, cx| this.remove_folder(&p, window, cx))))
-        } else {
+            menu.separator()
+                .item(item("Remove from Sidebar", Box::new(move |this, window, cx| this.remove_folder(&p, window, cx))))
+        } else if crate::trashing::can_trash(&path) {
             let p = path.clone();
-            let _ = name;
-            menu.item(item("Move to Trash", Box::new(move |this, window, cx| this.trash(p.clone(), window, cx))))
+            menu.separator().item(item("Move to Trash", Box::new(move |this, window, cx| this.trash(p.clone(), window, cx))))
+        } else {
+            // As in Finder: not offered for what macOS protects (a home
+            // folder, Documents, /Applications, system apps).
+            menu
         }
     }
 

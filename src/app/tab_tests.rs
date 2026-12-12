@@ -925,3 +925,157 @@ fn gx_follows_links_by_mscribes_rules(cx: &mut TestAppContext) {
     assert!(!ran.exists(), "the script didn't run");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Move to Trash, then ⌘Z: the file is back. A folder is asked about first
+/// (Cancel leaves it), and any other key after trashing means ⌘Z is the
+/// editor's again. Uses the real Trash; everything comes back.
+#[gpui_kit::test]
+fn move_to_trash_and_undo(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Undo;
+    let dir = temp_dir("trash");
+    let file = dir.join("note.md");
+    std::fs::write(&file, "keep").unwrap();
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("sub/.hidden"), "x").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| window.focus(&this.focus_handle, cx));
+
+    // A file: no question; ⌘Z brings it back.
+    let f = file.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    assert!(!file.exists(), "trashed");
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep", "put back");
+
+    // A folder: asked first. Cancel leaves it.
+    let f = folder.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked about the folder");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(folder.exists(), "cancelled");
+    let f = folder.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!folder.exists(), "trashed");
+    let (_, in_trash) = view.read_with(cx, |this, _| this.trashed.last().cloned()).unwrap();
+    // Another key first: ⌘Z no longer puts it back.
+    cx.simulate_keystrokes("x");
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    assert!(!folder.exists(), "not put back after another key");
+    let trashed = view.read_with(cx, |this, _| this.trashed.clone());
+    assert!(trashed.is_empty());
+    // Out of the Trash again, and gone.
+    crate::trashing::put_back(&in_trash, &folder).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ⌘Z puts a trashed file back even when nothing has the focus (as after
+/// the sidebar's right-click menu closes).
+#[gpui_kit::test]
+fn undo_trash_without_focus(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Undo;
+    let dir = temp_dir("trashnofocus");
+    let file = dir.join("note.md");
+    std::fs::write(&file, "keep").unwrap();
+    let (view, cx) = window(cx);
+    // As the app has them: app-wide actions, and this as a document window.
+    cx.update(|_, cx| super::register_app_actions(cx));
+    view.update_in(cx, |_, window, cx| {
+        super::windows::register(window.window_handle(), cx.entity().downgrade(), cx);
+        window.blur(cx);
+    });
+    let f = file.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    assert!(!file.exists(), "trashed");
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    let left = view.read_with(cx, |this, _| this.trashed.last().cloned());
+    if let Some((_, in_trash)) = &left {
+        let _ = crate::trashing::put_back(in_trash, &file);
+    }
+    assert!(left.is_none(), "⌘Z didn't reach the window");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file name with a hidden character that reverses text (U+202E) is shown
+/// visibly in Move to Trash's messages, as everywhere else, even in an
+/// error made from the raw path.
+#[gpui_kit::test]
+fn trash_messages_show_hidden_characters(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Undo;
+    let dir = temp_dir("trashbidi");
+    let file = dir.join("evil\u{202E}dm.exe");
+    std::fs::write(&file, "x").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| window.focus(&this.focus_handle, cx));
+    let f = file.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    let shown = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert!(shown.contains("evil<U+202E>dm.exe") && !shown.contains('\u{202E}'), "{shown}");
+    // Something new in its place: putting back fails, and says so safely.
+    std::fs::write(&file, "new").unwrap();
+    let (_, in_trash) = view.read_with(cx, |this, _| this.trashed.last().cloned()).unwrap();
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    let shown = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert!(shown.contains("something else is at") && shown.contains("<U+202E>") && !shown.contains('\u{202E}'), "{shown}");
+    let _ = std::fs::remove_dir_all(&in_trash);
+    let _ = std::fs::remove_file(&in_trash);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What macOS protects isn't moved to the Trash, whatever asks: it says so.
+#[gpui_kit::test]
+fn protected_folders_stay(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let documents = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("Documents");
+    let d = documents.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(d, window, cx));
+    cx.run_until_parked();
+    assert!(documents.exists());
+    assert!(!cx.has_pending_prompt(), "not even asked");
+    let shown = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert_eq!(shown, "macOS doesn\u{2019}t allow moving \u{201c}Documents\u{201d} to the Trash");
+    assert!(view.read_with(cx, |this, _| this.trashed.is_empty()));
+}
+
+/// Named registers, typed as keys as macOS sends them (Shift-' arrives as
+/// `"`): "ayy, j, "byy, "ap, "bp.
+#[gpui_kit::test]
+fn named_registers_by_keystroke(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("regs");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        window.focus(&d.editor.read(cx).focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    for keys in ["\"", "a", "y", "y", "j", "\"", "b", "y", "y", "\"", "a", "p", "\"", "b", "p"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+    let text = doc.read_with(cx, |d, cx| d.editor.read(cx).value().to_string());
+    assert_eq!(text, "one\ntwo\none\ntwo\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

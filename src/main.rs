@@ -26,6 +26,7 @@ mod syntax;
 mod table_window;
 mod terminal_theme;
 mod theme_store;
+mod trashing;
 #[cfg(test)]
 mod vendor_check;
 mod vim;
