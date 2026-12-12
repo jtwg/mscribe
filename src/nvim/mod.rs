@@ -108,6 +108,9 @@ pub struct State {
     pub change: Option<Change>,
     /// The line (from 0) at the top of Neovim's window.
     pub top: usize,
+    /// The buffer became a terminal (`jobstart(…, {term = true})`) and is no
+    /// use: mscribe ignores what happened to it and makes another.
+    pub lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,6 +180,8 @@ pub enum Request {
     SplitBelow,
     /// A write somewhere other than the document's own file.
     RefusedWrite,
+    /// `:terminal`, or a terminal opened some other way and stopped.
+    NoTerminal,
 }
 
 /// The command line, messages and pending keys, as Neovim last drew them.
@@ -290,12 +295,39 @@ local actions = {
   sp = 'split_below', split = 'split_below', new = 'split_below',
   on = 'none', only = 'none',
 }
+-- No terminal: mscribe has nowhere to show one. :terminal (after any
+-- modifiers, as :vert ter) says so, and a terminal opened some other way
+-- (jobstart with term) has its program stopped at once.
+local modifiers = {}
+for _, m in ipairs({ 'vert', 'vertical', 'hor', 'horizontal', 'tab', 'bo', 'botright', 'to', 'topleft',
+  'abo', 'aboveleft', 'bel', 'belowright', 'lefta', 'leftabove', 'rightb', 'rightbelow', 'sil', 'silent',
+  'sil!', 'silent!', 'uns', 'unsilent', 'keepa', 'keepalt', 'noa', 'noautocmd', 'conf', 'confirm' }) do
+  modifiers[m] = true
+end
+local function is_terminal(line)
+  for word in line:gmatch('[^%s:]+') do
+    if not modifiers[word] then
+      local cmd = word:match('^(%a+)!?$')
+      return cmd ~= nil and #cmd >= 3 and ('terminal'):sub(1, #cmd) == cmd
+    end
+  end
+  return false
+end
+_G.mscribe_doc = 0
+vim.api.nvim_create_autocmd('TermOpen', {
+  callback = function(a)
+    pcall(vim.fn.jobstop, vim.bo[a.buf].channel)
+    local doc = _G.mscribe_doc
+    vim.schedule(function() vim.rpcnotify(chan, 'mscribe', 'no_terminal', doc) end)
+  end,
+})
 vim.keymap.set('c', '<CR>', function()
   if vim.fn.getcmdtype() ~= ':' then return '<CR>' end
   local line = vim.trim(vim.fn.getcmdline())
   local key = line:gsub('^(%a+!?)%s*$', '%1')
   local bang_save = line:match('^(%a+)!$')
   local action = actions[key] or (bang_save and actions[bang_save] == 'save' and 'save') or nil
+  if is_terminal(line) then action = 'no_terminal' end
   if not action then return '<CR>' end
   vim.fn.histadd(':', line)
   if action ~= 'none' then vim.schedule(function() tell(action) end) end
@@ -314,6 +346,7 @@ for _, k in ipairs({ 's', 'S', '<C-s>', 'n', '<C-n>' }) do vim.keymap.set('n', '
 
 -- Show buffer `buf` in the one window, which can't then switch to another.
 function _G.mscribe_show(buf)
+  _G.mscribe_doc = buf
   if #vim.api.nvim_list_tabpages() > 1 then vim.cmd('silent! tabonly!') end
   if #vim.api.nvim_list_wins() > 1 then vim.cmd('silent! only!') end
   local win = vim.api.nvim_get_current_win()
@@ -327,6 +360,7 @@ end
 
 -- The state after a key: changedtick, cursor, mode and Visual regions.
 function _G.mscribe_state(buf)
+  if vim.bo[buf].buftype == 'terminal' then return false end
   mscribe_show(buf)
   local cur = vim.api.nvim_win_get_cursor(0)
   local mode = vim.api.nvim_get_mode().mode
@@ -664,6 +698,11 @@ impl Session {
             return Ok(State { mode: self.mode, blocking: true, ..State::default() });
         }
         let s = self.rpc.lua("return mscribe_state(...)", vec![buffer(buf)])?;
+        if s == Value::Boolean(false) {
+            self.drain(Duration::ZERO);
+            self.edits.remove(&buf);
+            return Ok(State { mode: self.mode, lost: true, ..State::default() });
+        }
         let a = s.as_array().ok_or("bad state")?;
         let new_tick = a.first().and_then(Value::as_u64).unwrap_or(0);
         let line = a.get(1).and_then(Value::as_u64).unwrap_or(1).saturating_sub(1) as usize;
@@ -704,7 +743,7 @@ impl Session {
         };
         self.mode = mode;
         let top = a.get(5).and_then(Value::as_u64).unwrap_or(1).saturating_sub(1) as usize;
-        Ok(State { mode, blocking: false, cursor: (line, col), visual, change, top })
+        Ok(State { mode, blocking: false, cursor: (line, col), visual, change, top, lost: false })
     }
 
     /// The buffer's whole text.
@@ -787,6 +826,7 @@ impl Session {
                         "split" => Request::SplitRight,
                         "split_below" => Request::SplitBelow,
                         "refused_write" => Request::RefusedWrite,
+                        "no_terminal" => Request::NoTerminal,
                         _ => continue,
                     };
                     self.requests.push((buf, request));

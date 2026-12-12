@@ -85,6 +85,8 @@ fn read_clipboard() -> Option<String> {
     })
 }
 
+const NO_TERMINAL: &str = "mscribe's Vim has no terminal";
+
 /// A document's side of Vim.
 #[derive(Default)]
 pub(super) struct VimDoc {
@@ -504,6 +506,11 @@ impl DocView {
             s.use_clipboard(use_clipboard)?;
             let had_command_line = doc.screen.cmdline.is_some();
             let state = send(s, buf, &mut doc.tick)?;
+            if state.lost {
+                // Made again, from the editor's text, at the next key.
+                s.delete_buffer(buf);
+                doc.buf = None;
+            }
             doc.screen = s.screen.clone();
             // A `:` or `/` line just closed: keep the history it added to.
             if remember && had_command_line && doc.screen.cmdline.is_none() {
@@ -526,7 +533,13 @@ impl DocView {
         if let Some(text) = copied {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+        let lost = state.lost;
         self.show_vim_state(state, window, cx);
+        if lost {
+            // Its buffer became a terminal (the request about it names
+            // that buffer, gone now).
+            self.vim_message = Some(NO_TERMINAL.into());
+        }
         for (buf, request) in requests {
             if self.vim.buf.is_some_and(|(_, b)| b == buf) {
                 self.run_vim_request(request, window, cx);
@@ -698,6 +711,11 @@ impl DocView {
             Request::SplitRight => Command::SplitRight,
             Request::SplitBelow => {
                 self.vim_message = Some("mscribe splits side by side only: Ctrl-W v".into());
+                cx.notify();
+                return;
+            }
+            Request::NoTerminal => {
+                self.vim_message = Some(NO_TERMINAL.into());
                 cx.notify();
                 return;
             }

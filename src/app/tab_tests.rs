@@ -859,3 +859,36 @@ fn vim_survives_neovim_stopping(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A document's Neovim buffer turned into a terminal: the document keeps
+/// its text, says there's no terminal, and Vim carries on with a new buffer.
+#[gpui_kit::test]
+fn a_terminal_leaves_the_document_alone(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("noterm");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input(":call jobstart(['true'], {'term': v:true})<CR>", window, cx);
+        for _ in 0..20 {
+            if d.vim_message.is_some() {
+                break;
+            }
+            d.vim_input("", window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\n");
+        assert_eq!(d.vim_message.as_ref().map(|m| m.as_ref()), Some("mscribe's Vim has no terminal"));
+        d.vim_input("jdd", window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\n");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

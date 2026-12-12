@@ -23,6 +23,43 @@ fn set(clip: &Mutex<Option<String>>, text: &str) {
     *clip.lock().unwrap() = Some(text.to_string());
 }
 
+/// A terminal opened other than by `:terminal` (which says there's none)
+/// has its program stopped at once; a document's buffer that became one is
+/// reported lost, its text untouched, and another made in its place.
+#[test]
+fn no_terminal() {
+    let Some(mut s) = session() else { return };
+    let dir = std::env::temp_dir().join(format!("mscribe-noterm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ran = dir.join("ran");
+    let buf = s.create_buffer("doc", None).unwrap();
+    s.prepare(buf, None, Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    let cmd = format!(":call jobstart(['sh', '-c', 'sleep 1; touch {}'], {{'term': v:true}})<CR>", ran.display());
+    let state = s.input(buf, &cmd, &mut tick).unwrap();
+    assert!(state.lost, "the document's buffer is a terminal now: {:?}", s.screen.message);
+    assert_eq!(state.change, None, "and its text isn't taken");
+    let mut got = s.take_requests();
+    for _ in 0..20 {
+        if !got.is_empty() {
+            break;
+        }
+        let _ = s.input(buf, "", &mut tick);
+        got = s.take_requests();
+    }
+    assert_eq!(got, vec![(buf, Request::NoTerminal)]);
+    s.delete_buffer(buf);
+    // A new buffer for the document works as before.
+    let buf = s.create_buffer("doc", None).unwrap();
+    s.prepare(buf, None, Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    s.input(buf, "x", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "oc");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(!ran.exists(), "the program was stopped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Neovim's server socket is closed: no other program can reach it.
 #[test]
 fn no_server_socket() {
@@ -133,6 +170,10 @@ fn writing_quitting_and_splitting_go_to_mscribe() {
         (":new<CR>", Request::SplitBelow),
         ("<C-w>h", Request::FocusLeft),
         ("<C-w>w", Request::FocusOther),
+        (":terminal<CR>", Request::NoTerminal),
+        (":ter zsh<CR>", Request::NoTerminal),
+        (":vert ter<CR>", Request::NoTerminal),
+        (":tab terminal!<CR>", Request::NoTerminal),
     ];
     for (keys, want) in cases {
         s.input(buf, keys, &mut tick).unwrap();
