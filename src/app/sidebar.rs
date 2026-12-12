@@ -53,7 +53,28 @@ struct Target {
 }
 
 /// The sidebar's width.
+/// The sidebar's width unless dragged, and the narrowest and widest it can
+/// be dragged to (the documents always keep at least half the window).
 pub(super) const SIDEBAR_WIDTH: f32 = 272.;
+const SIDEBAR_MIN: f32 = 180.;
+const SIDEBAR_MAX: f32 = 600.;
+
+/// The sidebar's width for a window `window_width` wide: `wanted`, within
+/// the limits.
+pub(super) fn sidebar_width(wanted: f32, window_width: f32) -> f32 {
+    let max = SIDEBAR_MAX.min(window_width / 2.).max(SIDEBAR_MIN);
+    if wanted.is_finite() { wanted.clamp(SIDEBAR_MIN, max) } else { SIDEBAR_WIDTH }
+}
+
+/// Dragging the sidebar's edge.
+#[derive(Clone)]
+pub(super) struct SidebarResize;
+
+impl Render for SidebarResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 impl MainWindow {
     pub(super) fn rows(&self) -> Vec<Row> {
@@ -586,7 +607,7 @@ impl MainWindow {
 
     // ---- Drawing ---------------------------------------------------------------
 
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Built first: it needs `cx` mutably, the rest borrows the theme.
         let search_panel = self.files_search.active.then(|| self.render_files_search(cx));
         let sidebar_button = self.render_sidebar_button(cx);
@@ -698,10 +719,35 @@ impl MainWindow {
                 .into_any_element()
         });
 
+        let width = sidebar_width(self.settings.sidebar_width, f32::from(window.bounds().size.width));
         v_flex()
+            .relative()
             .h_full()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(width))
             .flex_none()
+            // Its right edge: drag to resize, double-click for the usual width.
+            // Drawn last (deferred), over the rows and the editor's edge.
+            .child(deferred(
+                div()
+                    .id("sidebar-edge")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-3.))
+                    .w(px(6.))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_drag(SidebarResize, |r, _, _, cx| cx.new(|_| r.clone()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            if e.click_count == 2 {
+                                this.settings.sidebar_width = SIDEBAR_WIDTH;
+                                this.save_settings(cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            ))
             .bg(theme.sidebar)
             .text_color(fg)
             .border_r_1()
@@ -857,5 +903,21 @@ mod tests {
         assert!(valid_name("a:b").is_err());
         assert!(valid_name("..").is_err());
         assert!(valid_name("line\nbreak").is_err());
+    }
+}
+
+#[cfg(test)]
+mod width_tests {
+    // Not `super::*`: that brings GPUI's `test` attribute, not Rust's.
+    use super::{SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, sidebar_width};
+
+    #[test]
+    fn sidebar_width_limits() {
+        assert_eq!(sidebar_width(300., 1400.), 300.);
+        assert_eq!(sidebar_width(50., 1400.), SIDEBAR_MIN, "not narrower than its least");
+        assert_eq!(sidebar_width(900., 1400.), SIDEBAR_MAX, "not wider than its most");
+        assert_eq!(sidebar_width(500., 800.), 400., "the documents keep half the window");
+        assert_eq!(sidebar_width(500., 300.), SIDEBAR_MIN, "a tiny window: its least");
+        assert_eq!(sidebar_width(f32::NAN, 1400.), SIDEBAR_WIDTH);
     }
 }

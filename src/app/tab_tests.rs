@@ -1079,3 +1079,34 @@ fn named_registers_by_keystroke(cx: &mut TestAppContext) {
     assert_eq!(text, "one\ntwo\none\ntwo\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Dragging the sidebar's edge resizes it; a double-click on the edge
+/// brings back the usual width. (That the width is kept in the settings is
+/// tested in settings.rs: the settings file here is shared by every test.)
+#[gpui_kit::test]
+fn drag_the_sidebar_edge(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+    let (view, cx) = window(cx);
+    cx.run_until_parked();
+    let y = px(300.);
+    let edge = px(272.);
+    cx.simulate_mouse_down(point(edge, y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(edge + px(30.), y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(350.), y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(350.), y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let width = view.read_with(cx, |this, _| this.settings.sidebar_width);
+    assert_eq!(width, 350., "follows the pointer");
+    // Double-click the edge (now at 350): back to the usual width.
+    let edge = px(350.);
+    cx.simulate_event(MouseDownEvent {
+        position: point(edge, y),
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent { position: point(edge, y), button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2 });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |this, _| this.settings.sidebar_width), 272.);
+}
