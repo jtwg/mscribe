@@ -613,7 +613,7 @@ impl DocView {
     }
 
     /// Follow a link clicked in the preview.
-    fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_link_from(href, self.file.clone(), window, cx);
     }
 

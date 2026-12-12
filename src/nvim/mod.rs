@@ -6,10 +6,11 @@
 //! the mode, the Visual selection, the command line and messages. The
 //! editor shows that; it stays read-only, so the two never disagree.
 //!
-//! Writing, quitting, splitting and Ctrl-W are passed to mscribe (save goes
-//! through mscribe's save, and writing to any other file is refused; `:q`
-//! closes the tab, as ⌘W), and its window can't show another buffer (`gf`,
-//! `:e`, `:bn`). It has no user configuration, swap file, history file,
+//! Writing, quitting, splitting, Ctrl-W and opening links are passed to
+//! mscribe (`:w` is mscribe's save, and `:w` to any other file is refused;
+//! `:q` closes the tab, as ⌘W; `gx` follows a link by mscribe's rules), and
+//! its window can't show another buffer (`gf`, `:e`, `:bn`). It has no user
+//! configuration, runtime files but its own, swap file, history file,
 //! modelines or server socket, so neither a document nor another program
 //! can make it do anything. It's otherwise a whole Neovim: what the user
 //! types can run shell commands (`:!`) or read files (`:r`), with mscribe's
@@ -182,6 +183,9 @@ pub enum Request {
     RefusedWrite,
     /// `:terminal`, or a terminal opened some other way and stopped.
     NoTerminal,
+    /// `gx` (or `:Open`, `vim.ui.open`): open this link as a click in the
+    /// preview does, by mscribe's rules for links.
+    OpenLink(String),
 }
 
 /// The command line, messages and pending keys, as Neovim last drew them.
@@ -321,6 +325,15 @@ vim.api.nvim_create_autocmd('TermOpen', {
     vim.schedule(function() vim.rpcnotify(chan, 'mscribe', 'no_terminal', doc) end)
   end,
 })
+-- Opening what's under the cursor (gx, :Open, anything calling
+-- vim.ui.open) is mscribe's link handling, as a click in the preview: apps
+-- and scripts only shown in Finder, other kinds of link asked about first.
+-- Neovim opens nothing itself.
+vim.ui.open = function(target)
+  vim.rpcnotify(chan, 'mscribe', 'open_link', _G.mscribe_doc, tostring(target or ''))
+  return nil, nil
+end
+
 vim.keymap.set('c', '<CR>', function()
   if vim.fn.getcmdtype() ~= ':' then return '<CR>' end
   local line = vim.trim(vim.fn.getcmdline())
@@ -833,6 +846,7 @@ impl Session {
                         "split_below" => Request::SplitBelow,
                         "refused_write" => Request::RefusedWrite,
                         "no_terminal" => Request::NoTerminal,
+                        "open_link" => Request::OpenLink(args.get(2).and_then(Value::as_str).unwrap_or("").to_string()),
                         _ => continue,
                     };
                     self.requests.push((buf, request));

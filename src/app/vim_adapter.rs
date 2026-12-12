@@ -807,6 +807,15 @@ impl DocView {
                 cx.notify();
                 return;
             }
+            Request::OpenLink(href) => {
+                if href.trim().is_empty() {
+                    self.vim_message = Some("No link under the cursor".into());
+                    cx.notify();
+                } else {
+                    self.follow_link(href.trim(), window, cx);
+                }
+                return;
+            }
             Request::NoTerminal => {
                 self.vim_message = Some(NO_TERMINAL.into());
                 cx.notify();

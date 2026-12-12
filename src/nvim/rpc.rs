@@ -76,6 +76,9 @@ impl Rpc {
         let mut command = Command::new(&nvim);
         command
             .args(["--embed", "--clean", "--noplugin", "-n", "-i", "NONE"])
+            // Its own runtime files only, from the start: nothing from
+            // /etc/xdg/nvim, /usr/local/share/nvim and the like.
+            .args(["--cmd", "lua vim.o.runtimepath = vim.env.VIMRUNTIME; vim.o.packpath = vim.env.VIMRUNTIME"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

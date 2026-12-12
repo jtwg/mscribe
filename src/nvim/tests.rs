@@ -60,6 +60,64 @@ fn no_terminal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `gx`, `:Open` and anything else calling `vim.ui.open` ask mscribe to
+/// open the link (by its rules for links); Neovim opens nothing itself.
+#[test]
+fn gx_asks_mscribe_to_open_links() {
+    let Some(mut s) = session() else { return };
+    let dir = std::env::temp_dir().join(format!("mscribe-gx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ran = dir.join("ran");
+    let script = dir.join("setup.command");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let text = format!("[setup]({})\nhttps://example.com/x", script.display());
+    let buf = s.create_buffer(&text, None).unwrap();
+    s.prepare(buf, Some((0, 10)), Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    let ask = |s: &mut Session, keys: &str, tick: &mut u64| {
+        s.input(buf, keys, tick).unwrap();
+        let mut got = s.take_requests();
+        for _ in 0..20 {
+            if !got.is_empty() {
+                break;
+            }
+            s.input(buf, "", tick).unwrap();
+            got = s.take_requests();
+        }
+        got
+    };
+    let path = script.display().to_string();
+    assert_eq!(ask(&mut s, "gx", &mut tick), vec![(buf, Request::OpenLink(path))]);
+    assert_eq!(
+        ask(&mut s, "jgx", &mut tick),
+        vec![(buf, Request::OpenLink("https://example.com/x".into()))]
+    );
+    assert_eq!(
+        ask(&mut s, "0vegx<Esc>", &mut tick),
+        vec![(buf, Request::OpenLink("https".into()))],
+        "Visual gx: the selection"
+    );
+    assert_eq!(
+        ask(&mut s, ":Open file:///System/Applications/Calculator.app<CR>", &mut tick),
+        vec![(buf, Request::OpenLink("file:///System/Applications/Calculator.app".into()))]
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!ran.exists(), "Neovim ran nothing");
+    s.delete_buffer(buf);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Neovim finds runtime files in its own runtime only.
+#[test]
+fn only_its_own_runtime() {
+    let Some(mut s) = session() else { return };
+    let paths = s.rpc.call("nvim_eval", vec!["[&runtimepath, &packpath, $VIMRUNTIME]".into()]).unwrap();
+    let paths: Vec<&str> = paths.as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(paths[0], paths[2], "runtimepath");
+    assert_eq!(paths[1], paths[2], "packpath");
+}
+
 /// Neovim's server socket is closed: no other program can reach it.
 #[test]
 fn no_server_socket() {

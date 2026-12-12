@@ -892,3 +892,36 @@ fn a_terminal_leaves_the_document_alone(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `gx` on a link goes through mscribe's link handling, as a click in the
+/// preview does: a script (relative to the document) isn't run, it's
+/// offered to be shown in Finder.
+#[gpui_kit::test]
+fn gx_follows_links_by_mscribes_rules(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("gx");
+    let file = dir.join("doc.md");
+    let ran = dir.join("ran");
+    let script = dir.join("setup.command");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(&file, "[setup](setup.command)\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("f(lgx", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked about the script, not run");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!ran.exists(), "the script didn't run");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
