@@ -3,7 +3,51 @@
 
 use std::path::{Path, PathBuf};
 
-use objc2_foundation::{NSFileManager, NSURL};
+use objc2_foundation::{NSFileManager, NSString, NSURL};
+
+/// The folders macOS keeps in a home folder and protects from being deleted
+/// (an "everyone deny delete" access rule on each): Finder won't trash them.
+const PROTECTED_IN_HOME: &[&str] =
+    &["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Sites"];
+
+/// File flags that mean macOS protects an item: system protection
+/// (`restricted`, as on Safari), can't be removed (`sunlnk`, as on /Users),
+/// locked, or append-only, by the system or the user.
+const PROTECTED_FLAGS: u32 = 0x0008_0000 // SF_RESTRICTED
+    | 0x0010_0000 // SF_NOUNLINK
+    | 0x0002_0000 // SF_IMMUTABLE
+    | 0x0004_0000 // SF_APPEND
+    | 0x0000_0002 // UF_IMMUTABLE
+    | 0x0000_0004; // UF_APPEND
+
+/// Whether to offer Move to Trash for `path`, as Finder does: only if macOS
+/// lets the user delete it (so not /, /Users, /Applications or a home
+/// folder), it isn't a folder macOS keeps in a home folder (Documents,
+/// Desktop, Library…), and it isn't protected or locked (Safari and other
+/// system apps).
+pub fn can_trash(path: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt as _;
+    let Ok(meta) = path.symlink_metadata() else { return false };
+    if meta.st_flags() & PROTECTED_FLAGS != 0 || is_home_or_its_own(path) {
+        return false;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        NSFileManager::defaultManager().isDeletableFileAtPath(&NSString::from_str(&path.to_string_lossy()))
+    })
+}
+
+/// /Users/NAME, or one of the folders macOS keeps in it.
+fn is_home_or_its_own(path: &Path) -> bool {
+    use std::path::Component::{Normal, RootDir};
+    let parts: Vec<_> = path.components().collect();
+    match parts.as_slice() {
+        [RootDir, Normal(users), Normal(_)] => *users == "Users",
+        [RootDir, Normal(users), Normal(_), Normal(own)] => {
+            *users == "Users" && PROTECTED_IN_HOME.iter().any(|p| *own == *p)
+        }
+        _ => false,
+    }
+}
 
 /// Move `path` to the Trash; where it went, to put it back. It's macOS's
 /// file manager that moves it: no permission is needed, in the App Store
@@ -148,6 +192,33 @@ mod tests {
         assert_eq!(d(0, 3, false), "It contains no files, but 3 folders, hidden files included.");
         assert_eq!(d(1234, 1, false), "It contains 1,234 files in 1 folder, hidden files included.");
         assert_eq!(d(100000, 20, true), "It contains more than 100,000 files in 20 folders, hidden files included.");
+    }
+
+    /// Read-only: nothing here is moved.
+    #[test]
+    fn only_what_finder_would_trash() {
+        for protected in ["/", "/Users", "/Applications", "/System", "/Library"] {
+            assert!(!can_trash(Path::new(protected)), "{protected}");
+        }
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        assert!(!can_trash(&home), "the home folder");
+        for own in PROTECTED_IN_HOME {
+            assert!(!can_trash(&home.join(own)), "{own}");
+        }
+        if Path::new("/Applications/Safari.app").exists() {
+            assert!(!can_trash(Path::new("/Applications/Safari.app")), "a system app");
+        }
+        assert!(!can_trash(Path::new("/nonexistent/mscribe")));
+        // Ordinary files and folders can go.
+        let dir = temp("can");
+        std::fs::write(dir.join("note.md"), "").unwrap();
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        assert!(can_trash(&dir.join("note.md")));
+        assert!(can_trash(&dir.join("folder")));
+        // A folder with a protected name elsewhere is ordinary.
+        std::fs::create_dir(dir.join("Documents")).unwrap();
+        assert!(can_trash(&dir.join("Documents")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

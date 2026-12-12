@@ -1034,3 +1034,18 @@ fn trash_messages_show_hidden_characters(cx: &mut TestAppContext) {
     let _ = std::fs::remove_file(&in_trash);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What macOS protects isn't moved to the Trash, whatever asks: it says so.
+#[gpui_kit::test]
+fn protected_folders_stay(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let documents = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("Documents");
+    let d = documents.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(d, window, cx));
+    cx.run_until_parked();
+    assert!(documents.exists());
+    assert!(!cx.has_pending_prompt(), "not even asked");
+    let shown = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert_eq!(shown, "macOS doesn\u{2019}t allow moving \u{201c}Documents\u{201d} to the Trash");
+    assert!(view.read_with(cx, |this, _| this.trashed.is_empty()));
+}

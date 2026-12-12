@@ -313,6 +313,13 @@ impl MainWindow {
     /// text files, so it can look emptier than it is. Documents open from
     /// it are cleared first, each asking about unsaved changes.
     pub(super) fn trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::trashing::can_trash(&path) {
+            self.report(
+                format!("macOS doesn\u{2019}t allow moving \u{201c}{}\u{201d} to the Trash", Self::name_safe(&path)),
+                cx,
+            );
+            return;
+        }
         let is_folder = path.symlink_metadata().is_ok_and(|m| m.is_dir());
         if !is_folder {
             self.trash_now(path, window, cx);
@@ -562,14 +569,18 @@ impl MainWindow {
             // Reveals the file inside its folder.
             menu.item(item("Show in Finder", Box::new(move |_, _, cx| cx.reveal_path(&p))))
         };
-        menu = menu.separator();
+        let _ = name;
         if target.is_root {
             let p = path.clone();
-            menu.item(item("Remove from Sidebar", Box::new(move |this, window, cx| this.remove_folder(&p, window, cx))))
-        } else {
+            menu.separator()
+                .item(item("Remove from Sidebar", Box::new(move |this, window, cx| this.remove_folder(&p, window, cx))))
+        } else if crate::trashing::can_trash(&path) {
             let p = path.clone();
-            let _ = name;
-            menu.item(item("Move to Trash", Box::new(move |this, window, cx| this.trash(p.clone(), window, cx))))
+            menu.separator().item(item("Move to Trash", Box::new(move |this, window, cx| this.trash(p.clone(), window, cx))))
+        } else {
+            // As in Finder: not offered for what macOS protects (a home
+            // folder, Documents, /Applications, system apps).
+            menu
         }
     }
 
