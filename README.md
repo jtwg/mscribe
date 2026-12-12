@@ -157,8 +157,13 @@ Neovim's own windows, tabs and terminal.
 `scripts/build-neovim.sh`, without the two libraries Neovim's own builds include
 under the LGPL (terminal support and diff mode, which mscribe doesn't use);
 `vendor/neovim-patches/README.md` lists the changes. Its version reads
-`v0.13.0-mscribe`. It runs with no configuration, plugins, swap or history files of
-its own, and inside mscribe's sandbox.
+`v0.13.0-mscribe`. It runs with no configuration, plugins, modelines, swap or
+history files of its own, and no server socket, so neither a document nor another
+program can make it do anything. What you type is another matter: like any Vim, it
+can run shell commands (`:!`) and read and write files (`:r`, `writefile()`), with
+mscribe's access to your files (in the App Store build, only inside mscribe's
+sandbox). It reads the clipboard only when it pastes from it, and never what a
+password manager marks as private.
 
 ## Themes
 
