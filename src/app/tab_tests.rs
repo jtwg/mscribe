@@ -1006,3 +1006,31 @@ fn undo_trash_without_focus(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A file name with a hidden character that reverses text (U+202E) is shown
+/// visibly in Move to Trash's messages, as everywhere else, even in an
+/// error made from the raw path.
+#[gpui_kit::test]
+fn trash_messages_show_hidden_characters(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Undo;
+    let dir = temp_dir("trashbidi");
+    let file = dir.join("evil\u{202E}dm.exe");
+    std::fs::write(&file, "x").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| window.focus(&this.focus_handle, cx));
+    let f = file.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    let shown = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert!(shown.contains("evil<U+202E>dm.exe") && !shown.contains('\u{202E}'), "{shown}");
+    // Something new in its place: putting back fails, and says so safely.
+    std::fs::write(&file, "new").unwrap();
+    let (_, in_trash) = view.read_with(cx, |this, _| this.trashed.last().cloned()).unwrap();
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    let shown = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert!(shown.contains("something else is at") && shown.contains("<U+202E>") && !shown.contains('\u{202E}'), "{shown}");
+    let _ = std::fs::remove_dir_all(&in_trash);
+    let _ = std::fs::remove_file(&in_trash);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
