@@ -1049,3 +1049,33 @@ fn protected_folders_stay(cx: &mut TestAppContext) {
     assert_eq!(shown, "macOS doesn\u{2019}t allow moving \u{201c}Documents\u{201d} to the Trash");
     assert!(view.read_with(cx, |this, _| this.trashed.is_empty()));
 }
+
+/// Named registers, typed as keys as macOS sends them (Shift-' arrives as
+/// `"`): "ayy, j, "byy, "ap, "bp.
+#[gpui_kit::test]
+fn named_registers_by_keystroke(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("regs");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        window.focus(&d.editor.read(cx).focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    for keys in ["\"", "a", "y", "y", "j", "\"", "b", "y", "y", "\"", "a", "p", "\"", "b", "p"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+    let text = doc.read_with(cx, |d, cx| d.editor.read(cx).value().to_string());
+    assert_eq!(text, "one\ntwo\none\ntwo\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
