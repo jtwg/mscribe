@@ -227,13 +227,20 @@ impl MainWindow {
     fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc().clone();
         let Some(target) = doc.read(cx).history_target(back).cloned() else { return };
-        if let Some((g, t)) = self.tab_with_file(&target, cx)
+        if let Some((g, t)) = self.tab_with_file(&target.file, cx)
             && self.groups[g].tabs[t] != doc
         {
             doc.update(cx, |d, _| {
                 if back { d.back.pop() } else { d.forward.pop() };
             });
             self.activate(g, t, window, cx);
+            let other = self.doc().clone();
+            other.update(cx, |d, cx| d.scroll_to_line(target.line, 30, window, cx));
+            return;
+        }
+        // Within the document: nothing to ask about.
+        if doc.read(cx).file.as_ref() == Some(&target.file) {
+            doc.update(cx, |d, cx| d.go(back, window, cx));
             return;
         }
         doc.update(cx, |d, cx| d.confirm_discard(window, cx, move |d, window, cx| d.go(back, window, cx)));

@@ -79,8 +79,10 @@ pub(super) struct DocView {
     pub(super) vim: super::vim_adapter::VimDoc,
     /// The documents this tab showed before (most recent last), and those
     /// it went back from: Go → Back and Forward.
-    pub(super) back: Vec<PathBuf>,
-    pub(super) forward: Vec<PathBuf>,
+    pub(super) back: Vec<super::history::Place>,
+    pub(super) forward: Vec<super::history::Place>,
+    /// Where Back or Forward is taking a document being opened.
+    pub(super) pending_line: Option<f32>,
     /// Whether the file is a help page, kept for the file it was worked out
     /// for (it's asked on every key and redraw; working it out reads disk).
     pub(super) help_page: std::cell::RefCell<Option<(PathBuf, bool)>>,
@@ -177,6 +179,7 @@ impl DocView {
             vim: Default::default(),
             back: Vec::new(),
             forward: Vec::new(),
+            pending_line: None,
             help_page: Default::default(),
             editor_readonly: false,
             vim_head: 0,
@@ -251,32 +254,13 @@ impl DocView {
 
     /// Open `path` here, then go to `anchor` (a heading) if given.
     pub(super) fn open(&mut self, path: PathBuf, anchor: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        // The document it showed goes in its history.
-        if let Some(old) = self.file.clone()
-            && old != path
-        {
-            self.back.push(old);
-            self.forward.clear();
+        // Where it was goes in its history.
+        if self.file.as_ref().is_some_and(|old| *old != path) {
+            self.remember_place(cx);
         }
+        self.pending_line = None;
         self.pending_anchor = anchor;
         self.load_file(path, window, cx);
-    }
-
-    /// The document Back (or Forward) would show.
-    pub(super) fn history_target(&self, back: bool) -> Option<&PathBuf> {
-        if back { self.back.last() } else { self.forward.last() }
-    }
-
-    /// Go Back (or Forward): show that document, and this one goes the
-    /// other way. Unsaved changes are asked about by the caller.
-    pub(super) fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let target = if back { self.back.pop() } else { self.forward.pop() };
-        let Some(target) = target else { return };
-        if let Some(current) = self.file.clone() {
-            if back { self.forward.push(current) } else { self.back.push(current) }
-        }
-        self.pending_anchor = None;
-        self.load_file(target, window, cx);
     }
 
     /// Ask about unsaved changes, then close this document's tab.
@@ -454,9 +438,11 @@ impl DocView {
                 if let Some(anchor) = self.pending_anchor.take() {
                     self.jump_to_anchor(&anchor, window, cx);
                 }
+                self.scroll_to_pending_line(window, cx);
             }
             Err(why) => {
                 self.pending_anchor = None;
+                self.pending_line = None;
                 self.status = Some(Status::error(format!("Couldn't open {}: {why}", path.display())));
             }
         }
@@ -676,13 +662,18 @@ impl DocView {
                 });
             }
             LinkTarget::Anchor(anchor) => match anchor_action(self.file.as_deref(), source.as_deref()) {
-                AnchorAction::Jump => self.jump_to_anchor(&anchor, window, cx),
+                AnchorAction::Jump => {
+                    // A heading in this document: a place to come back from.
+                    self.remember_place(cx);
+                    self.jump_to_anchor(&anchor, window, cx)
+                }
                 AnchorAction::Open(path) => cx.emit(DocEvent::Open { path, anchor: Some(anchor) }),
                 AnchorAction::Nothing => {}
             },
             LinkTarget::Markdown { path, anchor } => {
                 if self.file.as_ref() == Some(&path) {
                     if let Some(anchor) = anchor {
+                        self.remember_place(cx);
                         self.jump_to_anchor(&anchor, window, cx);
                     }
                 } else {

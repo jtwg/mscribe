@@ -1134,7 +1134,7 @@ fn each_window_keeps_its_sidebar_width(cx: &mut TestAppContext) {
 }
 
 /// Help → mscribe Help opens the first help page in Read view; help pages
-/// are read-only, Vim or not, can't be saved, and a link to another page
+/// are read-only, with Vim on or off, can't be saved, and a link to another page
 /// opens it read-only too.
 #[gpui_kit::test]
 fn help_pages_are_read_only(cx: &mut TestAppContext) {
@@ -1144,6 +1144,9 @@ fn help_pages_are_read_only(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);
     cx.update(|_, cx| super::register_app_actions(cx));
     view.update_in(cx, |_, window, cx| super::windows::register(window.window_handle(), cx.entity().downgrade(), cx));
+    // Opened with Vim on (it once kept the editor's typing going to Neovim).
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    cx.run_until_parked();
     cx.dispatch_action(super::menus::ShowHelp);
     cx.run_until_parked();
     let doc = front(&view, cx);
@@ -1174,8 +1177,8 @@ fn help_pages_are_read_only(cx: &mut TestAppContext) {
         assert_eq!(shown.as_deref(), Some("Help pages can\u{2019}t be changed"), "{action}");
         assert!(view.read_with(cx, |this, _| this.rename.is_none()), "{action}: no rename field");
     }
-    // Vim on: still read-only, and Vim leaves it alone.
-    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    // Vim off: still read-only.
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(false, window, cx));
     cx.run_until_parked();
     doc.update_in(cx, |d, window, cx| {
         assert!(!d.vim_active());
@@ -1231,7 +1234,7 @@ fn back_and_forward(cx: &mut TestAppContext) {
     view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
     cx.run_until_parked();
     front(&view, cx).read_with(cx, |d, _| {
-        assert_eq!(d.back.iter().filter_map(|p| p.file_name()).collect::<Vec<_>>(), vec!["a.md"]);
+        assert_eq!(d.back.iter().filter_map(|p| p.file.file_name()).collect::<Vec<_>>(), vec!["a.md"]);
         assert!(d.forward.is_empty(), "a new way forward");
     });
     // Unsaved changes: asked first; Cancel stays.
@@ -1269,5 +1272,67 @@ fn back_to_a_document_open_elsewhere(cx: &mut TestAppContext) {
     assert_eq!(tab_counts(&view, cx), vec![2], "no third tab");
     let shown = front(&view, cx).read_with(cx, |d, _| d.file.clone());
     assert_eq!(shown.as_deref(), Some(a.as_path()), "a's own tab");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Back returns to where the document was read, in Edit and Read view, and
+/// a jump to a heading in the same document is a place to come back from.
+#[gpui_kit::test]
+fn back_returns_to_where_you_were(cx: &mut TestAppContext) {
+    use super::tabs::{GoBack, GoForward};
+    let dir = temp_dir("history-places");
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    let mut long = String::from("[to b](b.md) [to the end](#the-end)\n\n");
+    for i in 1..=200 {
+        long.push_str(&format!("Paragraph {i} of a long document.\n\n"));
+    }
+    long.push_str("# The end\n\nDone.\n");
+    std::fs::write(&a, &long).unwrap();
+    std::fs::write(&b, "# B\n").unwrap();
+    let (view, cx) = window(cx);
+    let oa = a.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(oa, window, cx));
+    cx.run_until_parked();
+    let top = |view: &Entity<MainWindow>, cx: &mut VisualTestContext| {
+        front(view, cx).update(cx, |d, cx| d.place(cx).map(|p| p.line).unwrap_or(-1.0))
+    };
+    for layout in [Layout::Edit, Layout::Read] {
+        front(&view, cx).update_in(cx, |d, window, cx| {
+            d.set_layout(layout, cx);
+            d.scroll_to_line(240.0, 30, window, cx);
+        });
+        cx.run_until_parked();
+        let before = top(&view, cx);
+        assert!(before > 200.0, "{layout:?}: scrolled down ({before})");
+        // Another document, then Back.
+        front(&view, cx).update_in(cx, |d, window, cx| d.follow_link("b.md", window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| this.go_back(&GoBack, window, cx));
+        cx.run_until_parked();
+        // As time passes in the app: the document is parsed and laid out.
+        for _ in 0..60 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        let after = top(&view, cx);
+        assert!((after - before).abs() < 2.0, "{layout:?}: back where it was ({before} → {after})");
+    }
+    // A heading in the same document: Back returns to the top, Forward to
+    // the heading.
+    front(&view, cx).update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.scroll_to_line(0.0, 30, window, cx);
+    });
+    cx.run_until_parked();
+    front(&view, cx).update_in(cx, |d, window, cx| d.follow_link("#the-end", window, cx));
+    cx.run_until_parked();
+    let at_heading = top(&view, cx);
+    assert!(at_heading > 300.0, "at the heading ({at_heading})");
+    view.update_in(cx, |this, window, cx| this.go_back(&GoBack, window, cx));
+    cx.run_until_parked();
+    assert!(top(&view, cx) < 2.0, "back to the top ({})", top(&view, cx));
+    view.update_in(cx, |this, window, cx| this.go_forward(&GoForward, window, cx));
+    cx.run_until_parked();
+    assert!((top(&view, cx) - at_heading).abs() < 2.0, "forward to the heading ({})", top(&view, cx));
     std::fs::remove_dir_all(&dir).unwrap();
 }
