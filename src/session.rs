@@ -23,6 +23,10 @@ pub struct SavedWindow {
     #[serde(default)]
     pub state: WindowState,
     pub sidebar_visible: bool,
+    /// This window's sidebar width (none in sessions from before it was
+    /// kept: the usual width).
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
     pub focused_group: usize,
     pub groups: Vec<SavedGroup>,
 }
@@ -179,9 +183,17 @@ mod tests {
             bounds: SavedBounds { x: 0., y: 0., width: 1000., height: 700. },
             state: WindowState::Windowed,
             sidebar_visible: true,
+            sidebar_width: Some(300.),
             focused_group,
             groups,
         }
+    }
+
+    #[test]
+    fn sessions_from_before_sidebar_widths_open() {
+        let old = r#"{"windows":[{"bounds":{"x":0,"y":0,"width":900,"height":600},"sidebar_visible":true,"focused_group":0,"groups":[]}]}"#;
+        let s: Session = serde_json::from_str(old).unwrap();
+        assert_eq!(s.windows[0].sidebar_width, None);
     }
 
     #[test]

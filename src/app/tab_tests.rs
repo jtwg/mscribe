@@ -449,11 +449,13 @@ fn restored_files_load_in_the_background(cx: &mut TestAppContext) {
         bounds: SavedBounds { x: 0., y: 0., width: 1000., height: 700. },
         state: WindowState::Windowed,
         sidebar_visible: true,
+        sidebar_width: Some(333.),
         focused_group: 0,
         groups: vec![SavedGroup { active: 0, tabs: vec![tab(&here), tab(&gone)] }],
     };
     let (view, cx) = window(cx);
     view.update_in(cx, move |this, window, cx| this.restore(&saved, window, cx));
+    assert_eq!(view.read_with(cx, |this, _| this.settings.sidebar_width), 333., "its own sidebar width");
     // At once: both tabs, still opening, and nothing can be saved over them.
     assert_eq!(tab_counts(&view, cx), vec![2]);
     let first = front(&view, cx);
@@ -487,6 +489,7 @@ fn an_unreadable_restored_file_is_never_saved_over(cx: &mut TestAppContext) {
         bounds: SavedBounds { x: 0., y: 0., width: 1000., height: 700. },
         state: WindowState::Windowed,
         sidebar_visible: true,
+        sidebar_width: None,
         focused_group: 0,
         groups: vec![SavedGroup {
             active: 0,
@@ -1078,4 +1081,54 @@ fn named_registers_by_keystroke(cx: &mut TestAppContext) {
     let text = doc.read_with(cx, |d, cx| d.editor.read(cx).value().to_string());
     assert_eq!(text, "one\ntwo\none\ntwo\n");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Dragging the sidebar's edge resizes it; a double-click on the edge
+/// brings back the usual width. (That the width is kept in the settings is
+/// tested in settings.rs: the settings file here is shared by every test.)
+#[gpui_kit::test]
+fn drag_the_sidebar_edge(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+    let (view, cx) = window(cx);
+    cx.run_until_parked();
+    let y = px(300.);
+    let edge = px(272.);
+    cx.simulate_mouse_down(point(edge, y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(edge + px(30.), y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(350.), y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(350.), y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let width = view.read_with(cx, |this, _| this.settings.sidebar_width);
+    assert_eq!(width, 350., "follows the pointer");
+    // Double-click the edge (now at 350): back to the usual width.
+    let edge = px(350.);
+    cx.simulate_event(MouseDownEvent {
+        position: point(edge, y),
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent { position: point(edge, y), button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2 });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |this, _| this.settings.sidebar_width), 272.);
+}
+
+/// Each window keeps its own sidebar width: settings changed in another
+/// window don't change it, and it's saved with the window.
+#[gpui_kit::test]
+fn each_window_keeps_its_sidebar_width(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.settings.sidebar_width = 310.;
+        let mut elsewhere = this.settings.clone();
+        elsewhere.sidebar_width = 450.;
+        elsewhere.raise_contrast = !this.settings.raise_contrast;
+        let contrast = elsewhere.raise_contrast;
+        this.receive_settings(elsewhere, window, cx);
+        assert_eq!(this.settings.raise_contrast, contrast, "other settings are taken");
+        assert_eq!(this.settings.sidebar_width, 310., "the width isn't");
+        let saved = this.saved(window.window_bounds(), cx);
+        assert_eq!(saved.sidebar_width, Some(310.));
+    });
 }

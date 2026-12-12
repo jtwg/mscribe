@@ -784,7 +784,7 @@ macro_rules! to_doc {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let groups: AnyElement = if self.groups.len() == 1 {
             self.render_group(0, cx)
         } else {
@@ -917,7 +917,19 @@ impl Render for MainWindow {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.settings.sidebar_visible, |d| d.child(self.render_sidebar(cx)))
+                    // Dragging the sidebar's edge: its width follows the
+                    // pointer, and is kept when it's let go.
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
+                        let left = f32::from(e.bounds.origin.x);
+                        let window_width = f32::from(window.bounds().size.width);
+                        let width = sidebar::sidebar_width(f32::from(e.event.position.x) - left, window_width);
+                        if width != this.settings.sidebar_width {
+                            this.settings.sidebar_width = width;
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, _, cx| this.save_settings(cx)))
+                    .when(self.settings.sidebar_visible, |d| d.child(self.render_sidebar(window, cx)))
                     .child(v_flex().flex_1().min_w_0().h_full().child(groups)),
             )
             .child(

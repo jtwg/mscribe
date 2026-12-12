@@ -54,6 +54,9 @@ pub struct Settings {
     pub layout: Layout,
     pub width: ReadingWidth,
     pub sidebar_visible: bool,
+    /// The sidebar's width (points): each window keeps its own (in the
+    /// session); this is the last one saved, which new windows start with.
+    pub sidebar_width: f32,
     /// The file open when mscribe last quit.
     pub last_file: Option<PathBuf>,
     /// Vim keys in the editor.
@@ -99,6 +102,7 @@ impl Default for Settings {
             layout: Layout::Split,
             width: ReadingWidth::Readable,
             sidebar_visible: true,
+            sidebar_width: 272.,
             last_file: None,
             vim_enabled: false,
             remember_vim_history: true,
@@ -173,6 +177,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_width_is_kept_and_old_settings_have_the_usual_one() {
+        let old: Settings = serde_json::from_str(r#"{"folders": []}"#).unwrap();
+        assert_eq!(old.sidebar_width, 272.);
+        let set = Settings { sidebar_width: 340., ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back.sidebar_width, 340.);
+    }
 
     #[test]
     fn open_folders_are_remembered_and_old_settings_open_every_folder() {
