@@ -77,6 +77,10 @@ pub(super) struct DocView {
     /// Its file is being read in the background.
     pub(super) loading: bool,
     pub(super) vim: super::vim_adapter::VimDoc,
+    /// The editor takes no typing (Vim has it, or it's a help page): given
+    /// to the editor each time it's drawn, which would otherwise make it
+    /// editable again (see `apply_vim_mode`).
+    pub(super) editor_readonly: bool,
     /// Vim's cursor in Visual modes, where the editor's caret sits at the
     /// selection edge instead.
     pub(super) vim_head: usize,
@@ -164,6 +168,7 @@ impl DocView {
             plain_text: true,
             loading: false,
             vim: Default::default(),
+            editor_readonly: false,
             vim_head: 0,
             vim_message: None,
             block_cursor: None,
@@ -401,12 +406,13 @@ impl DocView {
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document gets a new Vim buffer, in Normal mode.
                 self.vim_head = 0;
-                self.reset_vim(cx);
                 self.dirty = false;
                 self.disk_text = Some(self.editor.read(cx).value().to_string());
                 self.disk_notice = None;
                 self.status = None;
                 self.file = Some(path);
+                // After the file is known: a help page is read-only.
+                self.reset_vim(cx);
                 cx.emit(DocEvent::FileChanged);
                 cx.emit(DocEvent::Changed);
                 self.sync_preview(cx);
@@ -751,7 +757,7 @@ impl DocView {
             return;
         };
         let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
-        let cursor = if self.settings.vim_enabled { offset } else { end };
+        let cursor = if self.vim_active() { offset } else { end };
         self.vim_head = cursor;
         self.editor.update(cx, |e, cx| {
             e.set_selected_range(cursor..cursor, cx);
@@ -816,6 +822,12 @@ impl DocView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        // Help pages are part of the app: never changed.
+        if self.is_help() {
+            self.status = Some(Status::info("Help pages can\u{2019}t be changed"));
+            cx.notify();
+            return;
+        }
         // Never write the empty editor of a document still opening over
         // its file.
         if self.loading {
@@ -1069,6 +1081,7 @@ impl Render for DocView {
             }))
             .child(
                 Editor::new(&self.editor)
+                    .readonly(self.editor_readonly)
                     .h_full()
                     .bordered(false)
                     .font_family(self.mono_family.clone())

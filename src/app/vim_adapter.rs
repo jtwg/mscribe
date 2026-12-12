@@ -416,7 +416,7 @@ impl DocView {
 
     /// Returns true if Vim consumed the keystroke.
     fn vim_keystroke(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.settings.vim_enabled || self.file.is_none() && !self.dirty {
+        if !self.vim_active() || self.file.is_none() && !self.dirty {
             return false;
         }
         if self.editor.read(cx).focus_handle(cx).is_focused(window) {
@@ -852,13 +852,24 @@ impl DocView {
     /// In Visual mode, Vim's cursor is the moving end of the selection.
     pub(super) fn cursor_line_col(&self, cx: &App) -> (usize, usize, usize) {
         let e = self.editor.read(cx);
-        let visual = self.settings.vim_enabled && self.vim.mode.is_visual();
+        let visual = self.vim_active() && self.vim.mode.is_visual();
         line_col(e.text(), if visual { self.vim_head } else { e.cursor() })
     }
 
     /// Whether undo should go through Vim (Vim on, a document open).
+    /// Vim has this document: it's on, and this isn't a help page (those
+    /// are read-only, and Vim would edit them).
+    pub(super) fn vim_active(&self) -> bool {
+        self.settings.vim_enabled && !self.is_help()
+    }
+
+    /// One of mscribe's help pages, which are read-only.
+    pub(super) fn is_help(&self) -> bool {
+        self.file.as_deref().is_some_and(crate::help::is_help)
+    }
+
     pub(super) fn vim_owns_undo(&self) -> bool {
-        self.settings.vim_enabled && (self.file.is_some() || self.dirty)
+        self.vim_active() && (self.file.is_some() || self.dirty)
     }
 
     /// ⌘Z and ⌘⇧Z (Edit › Undo, Redo) while Vim is on: Neovim's undo, from
@@ -897,8 +908,12 @@ impl DocView {
     /// Insert mode.
     pub(super) fn apply_vim_mode(&mut self, cx: &mut Context<Self>) {
         let available = cx.try_global::<NvimHost>().is_none_or(|h| h.failed.is_none());
-        let readonly = self.settings.vim_enabled && available;
-        self.editor.update(cx, |e, cx| e.set_readonly(readonly, cx));
+        let vim = self.vim_active() && available;
+        // Help pages are read-only, Vim or not.
+        let help = self.is_help();
+        self.editor_readonly = vim || help;
+        self.editor.update(cx, |e, cx| e.set_readonly(vim || help, cx));
+        let readonly = vim;
         // Text input comes to Vim while it has the editor. The hook runs
         // while the editor is being changed, so it waits until that's done.
         if readonly != self.vim.text_input_hooked {
@@ -925,7 +940,7 @@ impl DocView {
     pub(super) fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
         // A selection Vim didn't make (dragged with the mouse): Visual mode.
         let selected = self.editor.read(cx).selected_range();
-        let mouse_selection = self.settings.vim_enabled
+        let mouse_selection = self.vim_active()
             && !selected.is_empty()
             && self.vim.selection.as_ref() != Some(&selected)
             && !self.vim.pending
@@ -935,7 +950,7 @@ impl DocView {
             cx.notify();
         }
         let editor = self.editor.read(cx);
-        let on = self.settings.vim_enabled;
+        let on = self.vim_active();
         let want = (on && !self.vim.mode.is_typing() && self.vim.mode != Mode::CommandLine).then(|| {
             let text = editor.text();
             let c = if self.vim.mode.is_visual() { self.vim_head } else { editor.cursor() }.min(text.len());
@@ -988,7 +1003,7 @@ impl DocView {
     /// The Vim part of the status bar: mode, then the command line, a
     /// message, or keys typed so far.
     pub(super) fn vim_status(&self) -> Option<VimStatus> {
-        if !self.settings.vim_enabled {
+        if !self.vim_active() {
             return None;
         }
         // In the Read view, the reading keys.

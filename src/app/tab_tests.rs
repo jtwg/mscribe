@@ -1132,3 +1132,49 @@ fn each_window_keeps_its_sidebar_width(cx: &mut TestAppContext) {
         assert_eq!(saved.sidebar_width, Some(310.));
     });
 }
+
+/// Help → mscribe Help opens the first help page in Read view; help pages
+/// are read-only, Vim or not, can't be saved, and a link to another page
+/// opens it read-only too.
+#[gpui_kit::test]
+fn help_pages_are_read_only(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let index = crate::help::index().expect("help/ in the source");
+    let before = std::fs::read_to_string(&index).unwrap();
+    let (view, cx) = window(cx);
+    cx.update(|_, cx| super::register_app_actions(cx));
+    view.update_in(cx, |_, window, cx| super::windows::register(window.window_handle(), cx.entity().downgrade(), cx));
+    cx.dispatch_action(super::menus::ShowHelp);
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.file.as_deref(), Some(index.as_path()));
+        assert_eq!(d.settings.layout, Layout::Read);
+        assert!(d.is_help());
+        // Typing changes nothing.
+        d.set_layout(Layout::Edit, cx);
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "typed", window, cx));
+        assert_eq!(d.editor.read(cx).value().as_ref(), before.as_str());
+        assert!(!d.dirty);
+        // Nor does saving.
+        d.save_then(window, cx, |_, _, _| {});
+        assert_eq!(d.status.as_ref().map(|s| s.text.to_string()).as_deref(), Some("Help pages can\u{2019}t be changed"));
+    });
+    // Vim on: still read-only, and Vim leaves it alone.
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert!(!d.vim_active());
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "typed", window, cx));
+        assert_eq!(d.editor.read(cx).value().as_ref(), before.as_str());
+        // A link to another help page: that page, read-only too.
+        d.follow_link("Vim%20mode.md", window, cx);
+    });
+    cx.run_until_parked();
+    let page = front(&view, cx);
+    page.read_with(cx, |d, _| {
+        assert_eq!(d.file.as_ref().and_then(|f| f.file_name()).and_then(|n| n.to_str()), Some("Vim mode.md"));
+        assert!(d.is_help());
+    });
+    assert_eq!(std::fs::read_to_string(&index).unwrap(), before, "the page on disk is untouched");
+}

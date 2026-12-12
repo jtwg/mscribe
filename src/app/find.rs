@@ -405,7 +405,7 @@ impl DocView {
         if in_editor {
             let range = match hit.source.clone() {
                 // Vim keeps a caret, not a selection.
-                Some(r) if !self.settings.vim_enabled => r,
+                Some(r) if !self.vim_active() => r,
                 Some(r) => r.start..r.start,
                 // Only in the rendered text: its source line.
                 None => hit.source_pos..hit.source_pos,

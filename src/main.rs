@@ -15,6 +15,7 @@ mod editor_layout_tests;
 mod files_search;
 mod fonts;
 mod fsutil;
+mod help;
 mod library;
 mod links;
 mod nvim;

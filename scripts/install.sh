@@ -65,6 +65,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "target/release/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 # The About window's font is built in; its license goes with it.
 cp assets/fonts/OFL.txt "$APP/Contents/Resources/YoungSerif-OFL.txt"
+# mscribe's help pages (Help → mscribe Help), opened read-only in the app.
+cp -R help "$APP/Contents/Resources/help"
 
 # ---- Neovim, for Vim mode ----------------------------------------------------
 # From vendor/neovim (scripts/build-neovim.sh). Only what editing needs:

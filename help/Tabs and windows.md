@@ -1,0 +1,32 @@
+# Tabs and windows
+
+## Tabs
+
+Each window can hold several documents in tabs.
+
+- **New Tab:** ⌘T.
+- **Opening a file from the sidebar** shows it in the current tab, or in its own tab
+  if it's already open. A document with unsaved changes isn't replaced: the file
+  opens in a new tab instead. To open it beside the current document or in a new
+  window, use its right-click menu.
+- **Switch tabs:** click them, or use **Window → Show Next Tab** (⇧⌘] or ⌃Tab) and
+  **Show Previous Tab** (⇧⌘[ or ⌃⇧Tab).
+- **Move a tab:** drag it along the tab bar, or to the other side of a split window.
+  **Window → Move Tab to New Window** gives it a window of its own.
+- **Close a tab:** ⌘W, or its **×**. A dot in place of the × means unsaved changes, and
+  mscribe asks before closing.
+
+## Two documents side by side
+
+Choose **View → Split Right / Join** (⌘\\) to show a second document beside the first,
+each side with its own tabs. Choose it again to join them back into one.
+
+Move between the sides with **Window → Focus Left Side** (⌥⌘←) and **Focus Right Side**
+(⌥⌘→), or by clicking.
+
+## Windows
+
+- **New Window:** ⌘N.
+- **Close the window:** ⇧⌘W. ⌘W closes the window when its last tab closes.
+- **When you quit and reopen mscribe,** your windows come back as you left them, with
+  their tabs, views and sidebars.

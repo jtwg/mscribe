@@ -31,6 +31,7 @@ actions!(
         Smaller,
         ActualSize,
         ShowHelp,
+        ContactSupport,
         ReportIssue,
         DuplicateDocument,
         RenameDocument,
@@ -208,12 +209,41 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
         Menu::new("Help").items([
             MenuItem::action("mscribe Help", ShowHelp),
             MenuItem::separator(),
-            MenuItem::action("Report an Issue…", ReportIssue),
+            MenuItem::action("Contact Support…", ContactSupport),
+            MenuItem::action("Report an Issue on GitHub…", ReportIssue),
         ]),
     ]
 }
 
 const REPO: &str = "https://github.com/jtwg/mscribe";
+const SUPPORT: &str = "https://mscribe.dev/support.html";
+
+/// Help → mscribe Help: the first help page, in a new tab of the window in
+/// front (or a new window), in Read view. Without the help pages (a build
+/// that left them out), the README online.
+fn show_help(cx: &mut App) {
+    let Some(index) = crate::help::index() else {
+        cx.open_url(&format!("{REPO}#readme"));
+        return;
+    };
+    let (handle, view) = match super::windows::front(cx) {
+        Some(front) => front,
+        None => match super::windows::open_window(None, false, cx) {
+            Some(new) => new,
+            None => return,
+        },
+    };
+    // Once the window isn't busy (the menu or key that asked may still be
+    // being handled in it).
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_in_new_tab(index, window, cx);
+                this.doc().clone().update(cx, |d, cx| d.set_layout(Layout::Read, cx));
+            })
+        });
+    });
+}
 
 /// App-wide commands, which work even with no mscribe window open, and the
 /// window commands for whichever window is in front (pop-out tables
@@ -240,7 +270,8 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
-    cx.on_action(|_: &ShowHelp, cx| cx.open_url(&format!("{REPO}#readme")));
+    cx.on_action(|_: &ShowHelp, cx| show_help(cx));
+    cx.on_action(|_: &ContactSupport, cx| cx.open_url(SUPPORT));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues")));
     cx.on_action(|_: &About, cx| {
         crate::about_window::AboutWindow::open(cx);
