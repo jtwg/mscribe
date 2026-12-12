@@ -22,7 +22,18 @@ use crate::settings::{Layout, ReadingWidth};
 
 actions!(
     mscribe,
-    [NewTab, CloseTab, ShowNextTab, ShowPreviousTab, MoveTabToNewWindow, SplitRight, FocusLeftSide, FocusRightSide]
+    [
+        NewTab,
+        CloseTab,
+        ShowNextTab,
+        ShowPreviousTab,
+        MoveTabToNewWindow,
+        SplitRight,
+        FocusLeftSide,
+        FocusRightSide,
+        GoBack,
+        GoForward
+    ]
 );
 
 use crate::session::MAX_GROUPS;
@@ -202,6 +213,32 @@ impl MainWindow {
     }
 
     /// The tab showing `path`: in the focused group first, then any group.
+    pub(super) fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(true, window, cx);
+    }
+
+    pub(super) fn go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(false, window, cx);
+    }
+
+    /// Back or Forward in the tab in front. A document open in another tab
+    /// is shown there (one file never has two editors); else this tab shows
+    /// it, after asking about unsaved changes.
+    fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.doc().clone();
+        let Some(target) = doc.read(cx).history_target(back).cloned() else { return };
+        if let Some((g, t)) = self.tab_with_file(&target, cx)
+            && self.groups[g].tabs[t] != doc
+        {
+            doc.update(cx, |d, _| {
+                if back { d.back.pop() } else { d.forward.pop() };
+            });
+            self.activate(g, t, window, cx);
+            return;
+        }
+        doc.update(cx, |d, cx| d.confirm_discard(window, cx, move |d, window, cx| d.go(back, window, cx)));
+    }
+
     pub(super) fn tab_with_file(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
         let in_group = |g: usize| {
             self.groups[g].tabs.iter().position(|d| d.read(cx).file.as_deref() == Some(path)).map(|t| (g, t))
@@ -671,10 +708,22 @@ impl MainWindow {
                 }),
             )
         };
+        let (can_back, can_forward) = (!doc.back.is_empty(), !doc.forward.is_empty());
+        let go_button = |name: &str, icon: IconName, tip: &'static str, back: bool, enabled: bool| {
+            Button::new(id(name)).icon(icon).xsmall().ghost().disabled(!enabled).tooltip(tip).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.focus_group(g, window, cx);
+                    this.go(back, window, cx);
+                },
+            ))
+        };
         h_flex()
             .flex_none()
             .gap_0p5()
             .px_1()
+            .child(go_button("go-back", IconName::ChevronLeft, "Back (\u{2303}\u{2318}\u{2190})", true, can_back))
+            .child(go_button("go-forward", IconName::ChevronRight, "Forward (\u{2303}\u{2318}\u{2192})", false, can_forward))
+            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(cx.theme().border))
             .when(markdown && layout == Layout::Read, |d| {
                 d.child(width_button(
                     "width-readable",

@@ -11,6 +11,11 @@ Each window can hold several documents in tabs.
   window, use its right-click menu.
 - **Switch tabs:** click them, or use **Window → Show Next Tab** (⇧⌘] or ⌃Tab) and
   **Show Previous Tab** (⇧⌘[ or ⌃⇧Tab).
+- **Back and Forward:** each tab remembers the documents it showed, as a browser does.
+  Choose **Go → Back** (⌃⌘←) to return to the one before, after following a link for
+  example, and **Go → Forward** (⌃⌘→) to go again. The **‹** and **›** buttons at the
+  top of the document do the same. When you're not typing in the editor, ⌘[ and ⌘]
+  work too. In the editor, they outdent and indent.
 - **Move a tab:** drag it along the tab bar, or to the other side of a split window.
   **Window → Move Tab to New Window** gives it a window of its own.
 - **Close a tab:** ⌘W, or its **×**. A dot in place of the × means unsaved changes, and

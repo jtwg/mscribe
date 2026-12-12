@@ -55,7 +55,8 @@ version on disk (**Reload from Disk**).
 ## Links and images
 
 - **Links:** click a link in the rendered page to follow it. Links to other Markdown
-  files open in mscribe, and web links open in your browser.
+  files open in mscribe, and web links open in your browser. **Go → Back** (⌃⌘←)
+  returns to where you were.
 - **Links that could run something** never open directly: apps, scripts and installers
   are only shown in Finder. Links that hand off to another app ask first.
 - **Images** show when they're in the document's folder or another sidebar folder.

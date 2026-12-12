@@ -3,8 +3,8 @@
 mscribe is a Markdown reader and editor for your Mac. Open your folders of notes, read
 them beautifully rendered, and edit them in plain text.
 
-These help pages are part of mscribe and open read-only. Choose **Help → mscribe Help**
-to come back here.
+These help pages are part of mscribe and open read-only. After following a link, choose
+**Go → Back** (⌘[ or ⌃⌘←), or click **‹** at the top, to come back here.
 
 ## Topics
 

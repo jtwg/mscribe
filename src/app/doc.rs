@@ -77,6 +77,10 @@ pub(super) struct DocView {
     /// Its file is being read in the background.
     pub(super) loading: bool,
     pub(super) vim: super::vim_adapter::VimDoc,
+    /// The documents this tab showed before (most recent last), and those
+    /// it went back from: Go → Back and Forward.
+    pub(super) back: Vec<PathBuf>,
+    pub(super) forward: Vec<PathBuf>,
     /// The editor takes no typing (Vim has it, or it's a help page): given
     /// to the editor each time it's drawn, which would otherwise make it
     /// editable again (see `apply_vim_mode`).
@@ -168,6 +172,8 @@ impl DocView {
             plain_text: true,
             loading: false,
             vim: Default::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
             editor_readonly: false,
             vim_head: 0,
             vim_message: None,
@@ -241,8 +247,32 @@ impl DocView {
 
     /// Open `path` here, then go to `anchor` (a heading) if given.
     pub(super) fn open(&mut self, path: PathBuf, anchor: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // The document it showed goes in its history.
+        if let Some(old) = self.file.clone()
+            && old != path
+        {
+            self.back.push(old);
+            self.forward.clear();
+        }
         self.pending_anchor = anchor;
         self.load_file(path, window, cx);
+    }
+
+    /// The document Back (or Forward) would show.
+    pub(super) fn history_target(&self, back: bool) -> Option<&PathBuf> {
+        if back { self.back.last() } else { self.forward.last() }
+    }
+
+    /// Go Back (or Forward): show that document, and this one goes the
+    /// other way. Unsaved changes are asked about by the caller.
+    pub(super) fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if back { self.back.pop() } else { self.forward.pop() };
+        let Some(target) = target else { return };
+        if let Some(current) = self.file.clone() {
+            if back { self.forward.push(current) } else { self.back.push(current) }
+        }
+        self.pending_anchor = None;
+        self.load_file(target, window, cx);
     }
 
     /// Ask about unsaved changes, then close this document's tab.

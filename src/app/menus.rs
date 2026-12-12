@@ -8,7 +8,8 @@ use super::files_panel::FindInFiles;
 use super::find::{Find, FindAndReplace, FindNext, FindPrevious, UseSelectionForFind};
 use super::review::CompareWithSaved;
 use super::tabs::{
-    CloseTab, FocusLeftSide, FocusRightSide, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab, SplitRight,
+    CloseTab, FocusLeftSide, FocusRightSide, GoBack, GoForward, MoveTabToNewWindow, NewTab, ShowNextTab, ShowPreviousTab,
+    SplitRight,
 };
 use super::windows::NewWindow;
 use super::*;
@@ -60,6 +61,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // Between the sides of a split window.
         KeyBinding::new("alt-cmd-left", FocusLeftSide, None),
         KeyBinding::new("alt-cmd-right", FocusRightSide, None),
+        // Back and Forward, as in Xcode; ⌘[ and ⌘] too, as in Safari, except
+        // in the editor, where they outdent and indent.
+        KeyBinding::new("ctrl-cmd-left", GoBack, None),
+        KeyBinding::new("ctrl-cmd-right", GoForward, None),
+        KeyBinding::new("cmd-[", GoBack, None),
+        KeyBinding::new("cmd-]", GoForward, None),
         KeyBinding::new("cmd-shift-]", ShowNextTab, None),
         KeyBinding::new("cmd-shift-[", ShowPreviousTab, None),
         KeyBinding::new("ctrl-tab", ShowNextTab, None),
@@ -193,6 +200,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
+        Menu::new("Go").items([MenuItem::action("Back", GoBack), MenuItem::action("Forward", GoForward)]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),

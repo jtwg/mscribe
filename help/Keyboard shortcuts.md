@@ -11,6 +11,7 @@
 | ⌘N | New window |
 | ⌘W | Close the tab (the window, with its last tab) |
 | ⇧⌘W | Close the window |
+| ⌃⌘← ⌃⌘→ | Back and Forward (also ⌘[ ⌘] outside the editor) |
 | ⇧⌘] or ⌃Tab | Next tab |
 | ⇧⌘[ or ⌃⇧Tab | Previous tab |
 | ⌘\\ | Split right, or join back into one |

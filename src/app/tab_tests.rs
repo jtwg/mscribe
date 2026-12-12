@@ -1178,3 +1178,82 @@ fn help_pages_are_read_only(cx: &mut TestAppContext) {
     });
     assert_eq!(std::fs::read_to_string(&index).unwrap(), before, "the page on disk is untouched");
 }
+
+/// Back and Forward: a tab remembers the documents it showed. Following a
+/// link and going Back returns; Forward goes again. Unsaved changes are
+/// asked about first, and a document open in another tab is shown there.
+#[gpui_kit::test]
+fn back_and_forward(cx: &mut TestAppContext) {
+    use super::tabs::{GoBack, GoForward};
+    let dir = temp_dir("history");
+    let (a, b, c) = (dir.join("a.md"), dir.join("b.md"), dir.join("c.md"));
+    std::fs::write(&a, "[to b](b.md)\n").unwrap();
+    std::fs::write(&b, "# B\n").unwrap();
+    std::fs::write(&c, "# C\n").unwrap();
+    let (view, cx) = window(cx);
+    let file = |view: &Entity<MainWindow>, cx: &mut VisualTestContext| {
+        front(view, cx).read_with(cx, |d, _| d.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()))
+    };
+    let open = a.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    // Follow the link: b, in the same tab.
+    front(&view, cx).update_in(cx, |d, window, cx| d.follow_link("b.md", window, cx));
+    cx.run_until_parked();
+    assert_eq!(file(&view, cx).as_deref(), Some("b.md"));
+    assert_eq!(tab_counts(&view, cx), vec![1]);
+    // Back: a. Forward: b.
+    view.update_in(cx, |this, window, cx| this.go_back(&GoBack, window, cx));
+    cx.run_until_parked();
+    assert_eq!(file(&view, cx).as_deref(), Some("a.md"));
+    front(&view, cx).read_with(cx, |d, _| assert!(d.back.is_empty() && d.forward.len() == 1));
+    view.update_in(cx, |this, window, cx| this.go_forward(&GoForward, window, cx));
+    cx.run_until_parked();
+    assert_eq!(file(&view, cx).as_deref(), Some("b.md"));
+    // Opening another document clears Forward.
+    view.update_in(cx, |this, window, cx| this.go_back(&GoBack, window, cx));
+    cx.run_until_parked();
+    let open = c.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    front(&view, cx).read_with(cx, |d, _| {
+        assert_eq!(d.back.iter().filter_map(|p| p.file_name()).collect::<Vec<_>>(), vec!["a.md"]);
+        assert!(d.forward.is_empty(), "a new way forward");
+    });
+    // Unsaved changes: asked first; Cancel stays.
+    type_unsaved(&view, "edited", cx);
+    view.update_in(cx, |this, window, cx| this.go_back(&GoBack, window, cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked about unsaved changes");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(file(&view, cx).as_deref(), Some("c.md"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Back to a document open in another tab shows that tab: one file never
+/// has two editors.
+#[gpui_kit::test]
+fn back_to_a_document_open_elsewhere(cx: &mut TestAppContext) {
+    use super::tabs::GoBack;
+    let dir = temp_dir("history2");
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    std::fs::write(&a, "# A\n").unwrap();
+    std::fs::write(&b, "# B\n").unwrap();
+    let (view, cx) = window(cx);
+    let (oa, ob, oa2) = (a.clone(), b.clone(), a.clone());
+    view.update_in(cx, move |this, window, cx| this.open_path(oa, window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, move |this, window, cx| this.open_path(ob, window, cx));
+    cx.run_until_parked();
+    // a, in a tab of its own too; then Back from b's tab.
+    view.update_in(cx, move |this, window, cx| this.open_in_new_tab(oa2, window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| this.activate(0, 0, window, cx));
+    view.update_in(cx, |this, window, cx| this.go_back(&GoBack, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab_counts(&view, cx), vec![2], "no third tab");
+    let shown = front(&view, cx).read_with(cx, |d, _| d.file.clone());
+    assert_eq!(shown.as_deref(), Some(a.as_path()), "a's own tab");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
