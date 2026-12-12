@@ -77,6 +77,17 @@ pub(super) struct DocView {
     /// Its file is being read in the background.
     pub(super) loading: bool,
     pub(super) vim: super::vim_adapter::VimDoc,
+    /// The documents this tab showed before (most recent last), and those
+    /// it went back from: Go → Back and Forward.
+    pub(super) back: Vec<PathBuf>,
+    pub(super) forward: Vec<PathBuf>,
+    /// Whether the file is a help page, kept for the file it was worked out
+    /// for (it's asked on every key and redraw; working it out reads disk).
+    pub(super) help_page: std::cell::RefCell<Option<(PathBuf, bool)>>,
+    /// The editor takes no typing (Vim has it, or it's a help page): given
+    /// to the editor each time it's drawn, which would otherwise make it
+    /// editable again (see `apply_vim_mode`).
+    pub(super) editor_readonly: bool,
     /// Vim's cursor in Visual modes, where the editor's caret sits at the
     /// selection edge instead.
     pub(super) vim_head: usize,
@@ -164,6 +175,10 @@ impl DocView {
             plain_text: true,
             loading: false,
             vim: Default::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            help_page: Default::default(),
+            editor_readonly: false,
             vim_head: 0,
             vim_message: None,
             block_cursor: None,
@@ -236,8 +251,32 @@ impl DocView {
 
     /// Open `path` here, then go to `anchor` (a heading) if given.
     pub(super) fn open(&mut self, path: PathBuf, anchor: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // The document it showed goes in its history.
+        if let Some(old) = self.file.clone()
+            && old != path
+        {
+            self.back.push(old);
+            self.forward.clear();
+        }
         self.pending_anchor = anchor;
         self.load_file(path, window, cx);
+    }
+
+    /// The document Back (or Forward) would show.
+    pub(super) fn history_target(&self, back: bool) -> Option<&PathBuf> {
+        if back { self.back.last() } else { self.forward.last() }
+    }
+
+    /// Go Back (or Forward): show that document, and this one goes the
+    /// other way. Unsaved changes are asked about by the caller.
+    pub(super) fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if back { self.back.pop() } else { self.forward.pop() };
+        let Some(target) = target else { return };
+        if let Some(current) = self.file.clone() {
+            if back { self.forward.push(current) } else { self.back.push(current) }
+        }
+        self.pending_anchor = None;
+        self.load_file(target, window, cx);
     }
 
     /// Ask about unsaved changes, then close this document's tab.
@@ -401,12 +440,13 @@ impl DocView {
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
                 // A new document gets a new Vim buffer, in Normal mode.
                 self.vim_head = 0;
-                self.reset_vim(cx);
                 self.dirty = false;
                 self.disk_text = Some(self.editor.read(cx).value().to_string());
                 self.disk_notice = None;
                 self.status = None;
                 self.file = Some(path);
+                // After the file is known: a help page is read-only.
+                self.reset_vim(cx);
                 cx.emit(DocEvent::FileChanged);
                 cx.emit(DocEvent::Changed);
                 self.sync_preview(cx);
@@ -751,7 +791,7 @@ impl DocView {
             return;
         };
         let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
-        let cursor = if self.settings.vim_enabled { offset } else { end };
+        let cursor = if self.vim_active() { offset } else { end };
         self.vim_head = cursor;
         self.editor.update(cx, |e, cx| {
             e.set_selected_range(cursor..cursor, cx);
@@ -816,6 +856,12 @@ impl DocView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        // Help pages are part of the app: never changed.
+        if self.is_help() {
+            self.status = Some(Status::info("Help pages can\u{2019}t be changed"));
+            cx.notify();
+            return;
+        }
         // Never write the empty editor of a document still opening over
         // its file.
         if self.loading {
@@ -1069,6 +1115,7 @@ impl Render for DocView {
             }))
             .child(
                 Editor::new(&self.editor)
+                    .readonly(self.editor_readonly)
                     .h_full()
                     .bordered(false)
                     .font_family(self.mono_family.clone())
