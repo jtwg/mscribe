@@ -116,6 +116,12 @@ fn wrote_clipboard(text: String) {
 
 const NO_TERMINAL: &str = "mscribe's Vim has no terminal";
 
+/// Input held while Neovim waits for mscribe.
+enum Held {
+    Keys(String),
+    Paste(String),
+}
+
 /// A document's side of Vim.
 #[derive(Default)]
 pub(super) struct VimDoc {
@@ -146,6 +152,10 @@ pub(super) struct VimDoc {
     text_input_hooked: bool,
     /// Text an input method (or a dead key) is composing, not yet typed.
     pub composing: Option<String>,
+    /// Neovim is waiting for mscribe (macOS asking whether it may read the
+    /// clipboard): what's typed meanwhile, sent once that's done.
+    waiting: bool,
+    held: Vec<Held>,
     /// The command line, message and pending keys after this document's
     /// last key.
     pub screen: Screen,
@@ -460,12 +470,59 @@ impl DocView {
     /// Send keys (Neovim's notation) to this document's buffer and show
     /// what comes back. Returns whether Vim took them.
     pub(super) fn vim_input(&mut self, keys: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.vim.waiting {
+            self.vim.held.push(Held::Keys(keys.to_string()));
+            return true;
+        }
         self.vim_exchange(window, cx, |s, buf, tick| s.input(buf, keys, tick))
     }
 
     /// ⌘V while Vim is on: the clipboard's text, as if typed.
     pub(super) fn vim_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim.waiting {
+            self.vim.held.push(Held::Paste(text.to_string()));
+            return;
+        }
         self.vim_exchange(window, cx, |s, buf, tick| s.paste(buf, text, tick));
+    }
+
+    /// Neovim is waiting for mscribe (macOS is asking the user whether
+    /// mscribe may read the clipboard): hold what's typed, and carry on
+    /// once it's done, without holding up the app meanwhile.
+    fn wait_for_neovim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vim_message = Some("Waiting for the clipboard…".into());
+        cx.notify();
+        if self.vim.waiting {
+            return;
+        }
+        self.vim.waiting = true;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                let waiting = this.update(cx, |_, cx| {
+                    cx.default_global::<NvimHost>().session.as_ref().is_some_and(Session::waiting_on_us)
+                });
+                if !waiting.unwrap_or(false) {
+                    break;
+                }
+            }
+            let _ = this.update_in(cx, |d, window, cx| {
+                d.vim.waiting = false;
+                d.vim_message = None;
+                let held = std::mem::take(&mut d.vim.held);
+                // What Neovim did meanwhile, then what was typed.
+                d.vim_input("", window, cx);
+                for input in held {
+                    match input {
+                        Held::Keys(keys) => {
+                            d.vim_input(&keys, window, cx);
+                        }
+                        Held::Paste(text) => d.vim_paste(&text, window, cx),
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn vim_exchange(
@@ -550,6 +607,10 @@ impl DocView {
         });
         let (state, requests, copied) = match result {
             Ok(r) => r,
+            Err(err) if err == nvim::rpc::WAITING => {
+                self.wait_for_neovim(window, cx);
+                return true;
+            }
             Err(err) => {
                 // Without Neovim, keys type as usual (the editor isn't
                 // read-only then).

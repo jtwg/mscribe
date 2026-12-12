@@ -463,6 +463,12 @@ impl Session {
         self.rpc.alive()
     }
 
+    /// Whether Neovim is waiting for mscribe (macOS asking whether mscribe
+    /// may read the clipboard): calls fail with `rpc::WAITING` until then.
+    pub fn waiting_on_us(&self) -> bool {
+        self.rpc.waiting_on_us()
+    }
+
     #[cfg(test)]
     pub fn kill(&mut self) {
         self.rpc.kill();

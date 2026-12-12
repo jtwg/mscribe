@@ -293,9 +293,10 @@ fn a_yank_then_put_in_one_go() {
 }
 
 /// The clipboard may take a while to read (macOS asking the user whether
-/// mscribe may): Neovim waits for it, and so does mscribe.
+/// mscribe may): Neovim waits for it; mscribe doesn't, and finds what
+/// happened once it's done.
 #[test]
-fn a_slow_clipboard_is_waited_for() {
+fn a_slow_clipboard_doesnt_hold_mscribe_up() {
     let Some(_) = session() else { return };
     let read: ReadClipboard = Arc::new(|| {
         std::thread::sleep(std::time::Duration::from_millis(1200));
@@ -306,7 +307,14 @@ fn a_slow_clipboard_is_waited_for() {
     let buf = s.create_buffer("one", None).unwrap();
     s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
     let mut tick = s.tick(buf);
-    let state = s.input(buf, "$p", &mut tick).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(s.input(buf, "$p", &mut tick).unwrap_err(), rpc::WAITING);
+    assert!(started.elapsed() < std::time::Duration::from_millis(300), "not held up");
+    assert!(s.waiting_on_us());
+    while s.waiting_on_us() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let state = s.input(buf, "", &mut tick).unwrap();
     assert!(state.change.is_some());
     assert_eq!(s.text(buf).unwrap(), "oneslow");
     s.delete_buffer(buf);
