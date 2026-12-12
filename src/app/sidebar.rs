@@ -420,7 +420,6 @@ impl MainWindow {
 
     // ---- File menu: the open document ---------------------------------------
 
-    /// File > Duplicate: copy the open document and open the copy.
     /// Help pages are part of the app: never renamed or moved (that would
     /// take them out of the app, and break its signature). True if the
     /// document in front is one, after saying so.
@@ -436,6 +435,7 @@ impl MainWindow {
         true
     }
 
+    /// File > Duplicate: copy the open document and open the copy.
     pub(super) fn duplicate_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc().clone();
         let Some(file) = doc.read(cx).file.clone() else { return };
