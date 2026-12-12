@@ -361,7 +361,13 @@ impl DocView {
     /// Start Vim afresh: turned on or off, or a new document loaded.
     pub(super) fn reset_vim(&mut self, cx: &mut Context<Self>) {
         self.drop_vim_buffer(cx);
+        // Whether the editor's text input comes to Vim is the editor's state,
+        // not this document's Vim's: kept, so apply_vim_mode knows to take
+        // it away (a help page opened with Vim on kept it, and typed into
+        // Neovim).
+        let hooked = self.vim.text_input_hooked;
         self.vim = VimDoc::default();
+        self.vim.text_input_hooked = hooked;
         self.vim_message = None;
         self.apply_vim_mode(cx);
         cx.notify();
@@ -442,6 +448,10 @@ impl DocView {
     /// input method, a dead key or press-and-hold. Typed into Neovim;
     /// what's still being composed is shown in the status bar.
     fn vim_text_input(&mut self, input: TextInput, window: &mut Window, cx: &mut Context<Self>) {
+        // Only to a document Vim has.
+        if !self.vim_active() {
+            return;
+        }
         match input {
             TextInput::Insert(text) => {
                 self.vim.composing = None;

@@ -3,6 +3,7 @@
 mod doc;
 mod files_panel;
 mod find;
+mod history;
 mod menus;
 mod reader;
 mod review;
@@ -143,7 +144,9 @@ impl MainWindow {
     /// `restore_last` reopens the last file when `open` is `None` (at
     /// launch; not for File › New Window).
     pub fn new(open: Option<PathBuf>, restore_last: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = Settings::load();
+        // Tests each start from the defaults: the settings file they share
+        // is saved by tests running at the same time.
+        let settings = if cfg!(test) { Settings::default() } else { Settings::load() };
         let mut subs = Vec::new();
         subs.push(cx.observe_window_activation(window, |this, window, cx| this.became_active(window, cx)));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {

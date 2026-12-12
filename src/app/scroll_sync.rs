@@ -162,7 +162,7 @@ impl DocView {
 
     /// The preview's blocks with their source lines, if it's showing the
     /// editor's current text.
-    fn preview_blocks(&mut self, cx: &mut Context<Self>) -> Option<Vec<Block>> {
+    pub(super) fn preview_blocks(&mut self, cx: &mut Context<Self>) -> Option<Vec<Block>> {
         let source = self.editor.read(cx).value();
         let len = source.len();
         if self.scroll_sync.line_starts.as_ref().is_none_or(|(l, _)| *l != len) {
@@ -196,7 +196,7 @@ impl DocView {
     }
 
     /// The source line (with a fraction) at the top of the editor.
-    fn editor_top_line(&self, cx: &App) -> Option<f32> {
+    pub(super) fn editor_top_line(&self, cx: &App) -> Option<f32> {
         let e = self.editor.read(cx);
         let top = e.input_bounds().top();
         let mut line = e.visible_row_range()?.start;
