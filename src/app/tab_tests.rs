@@ -803,8 +803,25 @@ fn input_methods_type_into_vim(cx: &mut TestAppContext) {
     cx.run_until_parked();
     doc.update_in(cx, |d, window, cx| {
         assert_eq!(d.editor.read(cx).value().as_ref(), "é漢字<x\n");
+        // Text with a line break (a text expander's snippet): pasted, so
+        // its line break doesn't press Enter on the command line.
+        d.vim_input("<Esc>:", window, cx);
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "s/x/y/\n:3", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.vim.mode, Mode::CommandLine, "still on the command line");
+        assert_eq!(d.editor.read(cx).value().as_ref(), "é漢字<x\n", "nothing ran");
         d.vim_input("<Esc>", window, cx);
         assert_eq!(d.vim.mode, Mode::Normal);
+        // In Normal mode, text (the Character Viewer, dictation) is put in
+        // the text, not taken as commands.
+        d.vim_input("0", window, cx);
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "dd", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, _, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "édd漢字<x\n", "after the cursor, as p puts");
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }

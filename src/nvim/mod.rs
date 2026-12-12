@@ -6,14 +6,21 @@
 //! the mode, the Visual selection, the command line and messages. The
 //! editor shows that; it stays read-only, so the two never disagree.
 //!
-//! Neovim is set up so it can't act on files or itself: writing, quitting,
-//! splitting and Ctrl-W are passed to mscribe (save goes through mscribe's
-//! save, `:q` closes the tab, as ⌘W), its window can't show another buffer
-//! (`gf`, `:e`, `:bn`), and it has no user configuration, swap file,
-//! history file or modelines.
+//! Writing, quitting, splitting and Ctrl-W are passed to mscribe (save goes
+//! through mscribe's save, and writing to any other file is refused; `:q`
+//! closes the tab, as ⌘W), and its window can't show another buffer (`gf`,
+//! `:e`, `:bn`). It has no user configuration, swap file, history file,
+//! modelines or server socket, so neither a document nor another program
+//! can make it do anything. It's otherwise a whole Neovim: what the user
+//! types can run shell commands (`:!`) or read files (`:r`), with mscribe's
+//! own access (inside its sandbox, in the App Store build).
+//!
+//! The clipboard is read only when Neovim pastes from it, and not when what's
+//! on it is marked concealed or transient (a password manager's).
 
 pub mod rpc;
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rmpv::Value;
@@ -200,10 +207,9 @@ pub struct Session {
     /// The screen's size, in columns and lines.
     width: u64,
     rows: u64,
-    /// The clipboard's text as both sides last had it.
-    clipboard: Option<String>,
-    /// What Neovim copied to the clipboard (`"+y`), for mscribe to put there.
-    copied: Option<String>,
+    /// What Neovim copied to the clipboard (`"+y`), for mscribe to put
+    /// there; until then, what Neovim pastes from it.
+    copied: Arc<Mutex<Option<String>>>,
     /// Whether plain yanks, deletes and puts use the clipboard.
     unnamed: bool,
     /// Each buffer's line changes not yet read, and whether its text ends
@@ -221,10 +227,17 @@ const SETTLE_WAIT: Duration = Duration::from_millis(15);
 /// Each start of Neovim gets a new generation, across restarts.
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Reads the clipboard's text, for Neovim to paste; `None` if there's none
+/// or it isn't to be read. Called on the RPC thread.
+pub type ReadClipboard = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// Lua run once at start: options, and the hooks that pass writes, quits,
 /// splits and Ctrl-W to mscribe (as `rpcnotify(chan, "mscribe", action)`).
 const SETUP: &str = r#"
 local chan = ...
+-- No server socket (Neovim opens one even when embedded): only mscribe,
+-- over stdin and stdout, can talk to it.
+for _, address in ipairs(vim.fn.serverlist()) do vim.fn.serverstop(address) end
 local o = vim.o
 o.swapfile = false; o.backup = false; o.writebackup = false; o.undofile = false
 o.modeline = false; o.exrc = false; o.secure = true
@@ -244,14 +257,10 @@ local function tell(action) vim.rpcnotify(chan, 'mscribe', action, vim.api.nvim_
 
 -- The + and * registers are the macOS clipboard, and with 'unnamedplus'
 -- (a setting, Session::use_clipboard) so are plain yanks, deletes and
--- puts: mscribe hands Neovim the clipboard's text before each key, and
--- puts what's copied on it.
-_G.mscribe_clip = { {}, 'v' }
-local function copy(lines, regtype)
-  _G.mscribe_clip = { lines, regtype }
-  vim.rpcnotify(chan, 'clipboard', lines, regtype)
-end
-local function paste() return _G.mscribe_clip end
+-- puts: mscribe gives Neovim the clipboard's text when it pastes, and puts
+-- what's copied on it.
+local function copy(lines, regtype) vim.rpcrequest(chan, 'copy', lines, regtype) end
+local function paste() return vim.rpcrequest(chan, 'paste') end
 vim.g.clipboard = {
   name = 'mscribe',
   copy = { ['+'] = copy, ['*'] = copy },
@@ -336,9 +345,51 @@ function _G.mscribe_state(buf)
 end
 "#;
 
+/// Neovim's clipboard requests: `copy` (what's copied, kept for mscribe to
+/// put on the clipboard) and `paste` (what's copied and not yet on the
+/// clipboard, else the clipboard's text).
+fn clipboard_handler(copied: Arc<Mutex<Option<String>>>, read: ReadClipboard) -> rpc::Handler {
+    Box::new(move |method, args| match method {
+        "copy" => {
+            let lines: Vec<&str> = args
+                .first()
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let linewise = args.get(1).and_then(Value::as_str).is_some_and(|t| t.starts_with('V'));
+            // Lines come with an empty one at the end (the last line
+            // break), or not, depending on how they were copied.
+            let mut text = lines.join("\n");
+            if linewise && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            *copied.lock().map_err(|_| "unusable")? = Some(text);
+            Ok(Value::Nil)
+        }
+        "paste" => {
+            let pending = copied.lock().map_err(|_| "unusable")?.clone();
+            Ok(clipboard_lines(&pending.or_else(|| read()).unwrap_or_default()))
+        }
+        _ => Err(format!("mscribe has no {method}")),
+    })
+}
+
+/// Text as a clipboard provider gives it: `[lines, regtype]`. Text ending
+/// in a line break pastes as lines.
+fn clipboard_lines(text: &str) -> Value {
+    let unix = text.replace("\r\n", "\n");
+    let (body, regtype) = match unix.strip_suffix('\n') {
+        Some(body) => (body, "V"),
+        None => (unix.as_str(), "v"),
+    };
+    let lines: Vec<Value> = body.split('\n').map(Value::from).collect();
+    Value::Array(vec![Value::Array(lines), regtype.into()])
+}
+
 impl Session {
-    pub fn start(width: u64, height: u64) -> Result<Self, String> {
-        let mut rpc = Rpc::start()?;
+    pub fn start(width: u64, height: u64, read_clipboard: ReadClipboard) -> Result<Self, String> {
+        let copied: Arc<Mutex<Option<String>>> = Default::default();
+        let mut rpc = Rpc::start(clipboard_handler(copied.clone(), read_clipboard))?;
         // Its first answer can be slow: a cold start, on a slow Mac.
         let info = rpc.call_within("nvim_get_api_info", vec![], Duration::from_secs(10))?;
         let chan = info.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::from(0));
@@ -364,8 +415,7 @@ impl Session {
             current: None,
             width: width.max(20),
             rows: height.max(5),
-            clipboard: None,
-            copied: None,
+            copied,
             unnamed: false,
             edits: Default::default(),
             eol: Default::default(),
@@ -682,24 +732,6 @@ impl Session {
         std::mem::take(&mut self.requests)
     }
 
-    /// The macOS clipboard's text, for the `+` and `*` registers: sent only
-    /// when it changed, and not in the middle of a command (Neovim might
-    /// not answer then). Text ending in a line break pastes as lines.
-    pub fn set_clipboard(&mut self, text: &str) -> Result<(), String> {
-        if self.blocking || self.clipboard.as_deref() == Some(text) {
-            return Ok(());
-        }
-        let unix = text.replace("\r\n", "\n");
-        let (body, regtype) = match unix.strip_suffix('\n') {
-            Some(body) => (body, "V"),
-            None => (unix.as_str(), "v"),
-        };
-        let lines: Vec<Value> = body.split('\n').map(Value::from).collect();
-        self.rpc.lua("_G.mscribe_clip = { ... }", vec![Value::Array(lines), regtype.into()])?;
-        self.clipboard = Some(text.to_string());
-        Ok(())
-    }
-
     /// Whether plain yanks, deletes and puts use the clipboard, as well as
     /// `"+` and `"*`. Not changed in the middle of a command.
     pub fn use_clipboard(&mut self, on: bool) -> Result<(), String> {
@@ -713,7 +745,7 @@ impl Session {
 
     /// What Neovim copied to the clipboard since last asked.
     pub fn take_copied(&mut self) -> Option<String> {
-        self.copied.take()
+        self.copied.lock().ok()?.take()
     }
 
     /// Handle notifications: wait up to `wait` for a `flush` (Neovim done
@@ -782,22 +814,6 @@ impl Session {
                 "nvim_buf_detach_event" => {
                     let buf = args.first().and_then(|v| v.as_i64().or_else(|| ext_handle(v))).unwrap_or(0);
                     self.stale.insert(buf);
-                }
-                "clipboard" => {
-                    let lines: Vec<&str> = args
-                        .first()
-                        .and_then(Value::as_array)
-                        .map(|l| l.iter().filter_map(Value::as_str).collect())
-                        .unwrap_or_default();
-                    let linewise = args.get(1).and_then(Value::as_str).is_some_and(|t| t.starts_with('V'));
-                    // Lines come with an empty one at the end (the last
-                    // line break), or not, depending on how they were copied.
-                    let mut text = lines.join("\n");
-                    if linewise && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    self.clipboard = Some(text.clone());
-                    self.copied = Some(text);
                 }
                 _ => {}
             }

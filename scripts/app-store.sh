@@ -97,12 +97,14 @@ cp assets/macos/mscribe.entitlements "$ENT"
 /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $TEAM" "$ENT"
 say "Signing mscribe $VERSION ($BUILD) for the App Store"
 # Neovim (Vim mode) first, inside mscribe's sandbox; the app's signature covers it.
-if [ -f "$APP/Contents/Helpers/nvim" ]; then
-    lipo "$APP/Contents/Helpers/nvim" -verify_arch arm64 x86_64 \
-        || fail "Neovim isn't for both Apple silicon and Intel: run scripts/build-neovim.sh with Rosetta installed."
-    codesign --force --timestamp --options runtime --entitlements assets/macos/nvim-app-store.entitlements \
-        --sign "$APP_SIGNER" "$APP/Contents/Helpers/nvim"
-fi
+NVIM="$APP/Contents/Helpers/nvim"
+[ -f "$NVIM" ] || fail "The app has no Neovim, for Vim mode: run scripts/build-neovim.sh first."
+"$NVIM" --version | head -1 | grep -q -- '-mscribe$' \
+    || fail "The app's Neovim isn't the one scripts/build-neovim.sh builds (without its LGPL libraries)."
+lipo "$NVIM" -verify_arch arm64 x86_64 \
+    || fail "Neovim isn't for both Apple silicon and Intel: run scripts/build-neovim.sh with Rosetta installed."
+codesign --force --timestamp --options runtime --entitlements assets/macos/nvim-app-store.entitlements \
+    --sign "$APP_SIGNER" "$NVIM"
 codesign --force --timestamp --options runtime --entitlements "$ENT" --sign "$APP_SIGNER" "$APP"
 codesign --verify --strict --deep "$APP"
 

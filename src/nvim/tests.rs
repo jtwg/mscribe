@@ -7,7 +7,27 @@ fn session() -> Option<Session> {
         eprintln!("Neovim not found: skipping");
         return None;
     }
-    Some(Session::start(80, 24).expect("Neovim starts"))
+    Some(Session::start(80, 24, Arc::new(|| None)).expect("Neovim starts"))
+}
+
+/// A session with a clipboard of its own, for the tests to set.
+fn session_with_clipboard() -> Option<(Session, Arc<Mutex<Option<String>>>)> {
+    rpc::locate()?;
+    let clip: Arc<Mutex<Option<String>>> = Default::default();
+    let read = clip.clone();
+    let s = Session::start(80, 24, Arc::new(move || read.lock().unwrap().clone())).expect("Neovim starts");
+    Some((s, clip))
+}
+
+fn set(clip: &Mutex<Option<String>>, text: &str) {
+    *clip.lock().unwrap() = Some(text.to_string());
+}
+
+/// Neovim's server socket is closed: no other program can reach it.
+#[test]
+fn no_server_socket() {
+    let Some(mut s) = session() else { return };
+    assert_eq!(s.rpc.call("nvim_eval", vec!["len(serverlist())".into()]).unwrap(), Value::from(0));
 }
 
 /// Type `keys` into a fresh buffer holding `text`; the text after.
@@ -181,7 +201,7 @@ fn the_view_follows_the_editor() {
 /// clipboard mscribe gives Neovim; what's copied comes back to mscribe.
 #[test]
 fn the_plus_and_star_registers_are_the_clipboard() {
-    let Some(mut s) = session() else { return };
+    let Some((mut s, clip)) = session_with_clipboard() else { return };
     s.use_clipboard(true).unwrap();
     let buf = s.create_buffer("one two\nthree", None).unwrap();
     s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
@@ -198,15 +218,36 @@ fn the_plus_and_star_registers_are_the_clipboard() {
     assert_eq!(s.take_copied().as_deref(), Some("t"));
     s.input(buf, "u", &mut tick).unwrap();
     // Text ending in a line break pastes as lines, other text where the cursor is.
-    s.set_clipboard("pasted\n").unwrap();
+    set(&clip, "pasted\n");
     s.input(buf, "gg\"+p", &mut tick).unwrap();
     assert_eq!(s.text(buf).unwrap(), "one two\npasted\nthree");
-    s.set_clipboard("X").unwrap();
+    set(&clip, "X");
     s.input(buf, "gg\"*P", &mut tick).unwrap();
     assert_eq!(s.text(buf).unwrap(), "Xone two\npasted\nthree");
-    s.set_clipboard("a\r\nb\r\n").unwrap();
+    set(&clip, "a\r\nb\r\n");
     s.input(buf, "G\"+p", &mut tick).unwrap();
     assert_eq!(s.text(buf).unwrap(), "Xone two\npasted\nthree\na\nb");
+    s.delete_buffer(buf);
+}
+
+/// A yank and a put in the same keys (a macro, `.`): the put has what was
+/// yanked, before mscribe has put it on the clipboard. Nothing reads the
+/// clipboard but a paste.
+#[test]
+fn a_yank_then_put_in_one_go() {
+    let Some((mut s, clip)) = session_with_clipboard() else { return };
+    s.use_clipboard(true).unwrap();
+    set(&clip, "elsewhere");
+    let buf = s.create_buffer("one", None).unwrap();
+    s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
+    let mut tick = s.tick(buf);
+    s.input(buf, "yiwP", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "oneone");
+    assert_eq!(s.take_copied().as_deref(), Some("one"));
+    // On the clipboard now (mscribe put it there): the next put reads it.
+    set(&clip, "two");
+    s.input(buf, "$p", &mut tick).unwrap();
+    assert_eq!(s.text(buf).unwrap(), "oneonetwo");
     s.delete_buffer(buf);
 }
 
@@ -214,7 +255,7 @@ fn the_plus_and_star_registers_are_the_clipboard() {
 /// with the setting off, plain yanks stay in Neovim.
 #[test]
 fn plain_put_pastes_the_clipboard() {
-    let Some(mut s) = session() else { return };
+    let Some((mut s, clip)) = session_with_clipboard() else { return };
     s.use_clipboard(true).unwrap();
     let buf = s.create_buffer("one", None).unwrap();
     s.prepare(buf, Some((0, 0)), Some(false), None).unwrap();
@@ -222,7 +263,7 @@ fn plain_put_pastes_the_clipboard() {
     s.input(buf, "yiw", &mut tick).unwrap();
     s.take_copied();
     // Something else copied in another app.
-    s.set_clipboard("two").unwrap();
+    set(&clip, "two");
     s.input(buf, "$p", &mut tick).unwrap();
     assert_eq!(s.text(buf).unwrap(), "onetwo");
     s.use_clipboard(false).unwrap();

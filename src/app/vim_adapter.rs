@@ -46,7 +46,9 @@ impl NvimHost {
             if let Some(err) = &self.failed {
                 return Err(err.clone());
             }
-            match Session::start(200, 60) {
+            // The tests don't read the Mac's clipboard.
+            let read: nvim::ReadClipboard = if cfg!(test) { std::sync::Arc::new(|| None) } else { std::sync::Arc::new(read_clipboard) };
+            match Session::start(200, 60, read) {
                 Ok(mut s) => {
                     if remember {
                         let h = load_history();
@@ -64,6 +66,23 @@ impl NvimHost {
         }
         Ok(self.session.as_mut().unwrap())
     }
+}
+
+/// The clipboard's text, for Neovim to paste (on the RPC thread, when it
+/// does). Not what a password manager or the like marks as concealed or
+/// transient (nspasteboard.org).
+fn read_clipboard() -> Option<String> {
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::NSString;
+    objc2::rc::autoreleasepool(|_| {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let private = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"];
+        if pasteboard.types()?.iter().any(|t| private.contains(&t.to_string().as_str())) {
+            return None;
+        }
+        // NSPasteboardTypeString.
+        pasteboard.stringForType(&NSString::from_str("public.utf8-plain-text")).map(|s| s.to_string())
+    })
 }
 
 /// A document's side of Vim.
@@ -385,9 +404,16 @@ impl DocView {
         match input {
             TextInput::Insert(text) => {
                 self.vim.composing = None;
-                if !text.is_empty() {
-                    let keys = escape(&text).replace('\n', "<CR>");
-                    self.vim_input(&keys, window, cx);
+                if text.is_empty() {
+                } else if self.vim.mode.takes_text() && !text.chars().any(char::is_control) {
+                    // Typed (keys, an input method): as keys, so `.` repeats it.
+                    self.vim_input(&escape(&text), window, cx);
+                } else {
+                    // Text that isn't typed in Insert mode or on the command
+                    // line (dictation, the Character Viewer, a text
+                    // expander), or has line breaks or other control
+                    // characters: pasted, so it's text and never commands.
+                    self.vim_paste(&text, window, cx);
                 }
             }
             TextInput::Mark(text) => self.vim.composing = (!text.is_empty()).then_some(text),
@@ -424,7 +450,6 @@ impl DocView {
         let file = self.file.clone();
         let dirty = self.dirty;
         let view = self.editor_view(cx);
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         let use_clipboard = self.settings.vim_clipboard;
         let remember = self.settings.remember_vim_history;
         // A selection made with the mouse: (anchor, head), both selected.
@@ -477,9 +502,6 @@ impl DocView {
                 doc.mouse_selection = false;
             }
             s.use_clipboard(use_clipboard)?;
-            if let Some(text) = &clipboard {
-                s.set_clipboard(text)?;
-            }
             let had_command_line = doc.screen.cmdline.is_some();
             let state = send(s, buf, &mut doc.tick)?;
             doc.screen = s.screen.clone();

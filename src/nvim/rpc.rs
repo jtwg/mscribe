@@ -2,12 +2,15 @@
 //!
 //! Requests are synchronous (Neovim answers in well under a millisecond);
 //! notifications (`redraw` batches and mscribe's own `rpcnotify` calls)
-//! arrive on a channel, read by a background thread.
+//! arrive on a channel, read by a background thread. Neovim's requests of
+//! mscribe (`rpcrequest`) are answered on that thread, by a `Handler`, as
+//! mscribe's main thread may be waiting on Neovim when they come.
 
 use std::io::{BufReader, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rmpv::Value;
@@ -16,23 +19,35 @@ use rmpv::Value;
 /// waiting for more keys and won't answer until they come).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Answers a request from Neovim: its method and arguments.
+pub type Handler = Box<dyn FnMut(&str, &[Value]) -> Result<Value, String> + Send>;
+
 pub struct Rpc {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
+    stdin: Arc<Mutex<BufWriter<ChildStdin>>>,
     next_id: u32,
     responses: Receiver<(u32, Value, Value)>,
     pub notifications: Receiver<(String, Vec<Value>)>,
 }
 
 /// Where Neovim is: inside the app (`Contents/Helpers/nvim`, its runtime in
-/// `Contents/Resources/nvim/runtime`), else, when run from source, `nvim`
-/// on the PATH or from Homebrew.
+/// `Contents/Resources/nvim/runtime`). Otherwise, run from source (`cargo
+/// run`, the tests), the one `scripts/build-neovim.sh` built, as the app
+/// has; failing that, or in an app built without it, an `nvim` on the PATH
+/// or from Homebrew. The App Store build always has its own
+/// (`scripts/app-store.sh` checks).
 pub fn locate() -> Option<(PathBuf, Option<PathBuf>)> {
     let exe = std::env::current_exe().ok()?;
     if let Some(contents) = exe.parent().and_then(Path::parent) {
         let bundled = contents.join("Helpers/nvim");
         if bundled.is_file() {
             return Some((bundled, Some(contents.join("Resources/nvim/runtime"))));
+        }
+    }
+    if cfg!(debug_assertions) {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/neovim/nvim/bin/nvim");
+        if built.is_file() {
+            return Some((built, None));
         }
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -45,7 +60,7 @@ pub fn locate() -> Option<(PathBuf, Option<PathBuf>)> {
 
 impl Rpc {
     /// Start Neovim with no user configuration, swap, shada or plugins.
-    pub fn start() -> Result<Self, String> {
+    pub fn start(mut handler: Handler) -> Result<Self, String> {
         let (nvim, runtime) = locate().ok_or("Neovim wasn't found")?;
         let mut command = Command::new(&nvim);
         command
@@ -61,7 +76,8 @@ impl Rpc {
             command.env("VIMRUNTIME", runtime);
         }
         let mut child = command.spawn().map_err(|e| format!("Couldn't start Neovim: {e}"))?;
-        let stdin = BufWriter::new(child.stdin.take().ok_or("no stdin")?);
+        let stdin = Arc::new(Mutex::new(BufWriter::new(child.stdin.take().ok_or("no stdin")?)));
+        let answers = stdin.clone();
         let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
         let (rtx, responses) = mpsc::channel();
         let (ntx, notifications) = mpsc::channel();
@@ -71,6 +87,18 @@ impl Rpc {
                 while let Ok(msg) = rmpv::decode::read_value(&mut stdout) {
                     let Some(a) = msg.as_array() else { continue };
                     match a.first().and_then(Value::as_u64) {
+                        Some(0) if a.len() == 4 => {
+                            let method = a[2].as_str().unwrap_or("");
+                            let args = a[3].as_array().map(Vec::as_slice).unwrap_or_default();
+                            let (err, result) = match handler(method, args) {
+                                Ok(result) => (Value::Nil, result),
+                                Err(e) => (Value::from(e), Value::Nil),
+                            };
+                            let answer = Value::Array(vec![1.into(), a[1].clone(), err, result]);
+                            if write(&answers, &answer).is_err() {
+                                break;
+                            }
+                        }
                         Some(1) if a.len() == 4 => {
                             let id = a[1].as_u64().unwrap_or(0) as u32;
                             if rtx.send((id, a[2].clone(), a[3].clone())).is_err() {
@@ -105,8 +133,7 @@ impl Rpc {
     }
 
     fn send(&mut self, msg: &Value) -> Result<(), String> {
-        rmpv::encode::write_value(&mut self.stdin, msg).map_err(|e| e.to_string())?;
-        self.stdin.flush().map_err(|e| e.to_string())
+        write(&self.stdin, msg)
     }
 
     /// Call `method` and wait for its answer, at most `REQUEST_TIMEOUT`.
@@ -144,6 +171,12 @@ impl Drop for Rpc {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn write(stdin: &Mutex<BufWriter<ChildStdin>>, msg: &Value) -> Result<(), String> {
+    let mut stdin = stdin.lock().map_err(|_| "Neovim's input is unusable".to_string())?;
+    rmpv::encode::write_value(&mut *stdin, msg).map_err(|e| e.to_string())?;
+    stdin.flush().map_err(|e| e.to_string())
 }
 
 /// An error from Neovim, `[type, "message"]`, as text.
