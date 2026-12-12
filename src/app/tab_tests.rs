@@ -67,18 +67,25 @@ fn vim_quit_closes_only_its_tab(cx: &mut TestAppContext) {
     }
 }
 
-/// Security review #3: turning history off forgets it in every document.
+/// Security review #3: turning history off forgets the `:` and `/`
+/// history (Neovim's, shared by every document).
 #[gpui_kit::test]
-fn history_off_forgets_every_document(cx: &mut TestAppContext) {
+fn history_off_forgets_the_history(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
     let (view, cx) = window(cx);
-    let first = front(&view, cx);
-    first.update(cx, |d, _| d.vim.ex_history.push("s/secret/x/".into()));
-    view.update_in(cx, |this, window, cx| this.open_blank_tab(window, cx));
-    let second = front(&view, cx);
-    second.update(cx, |d, _| d.vim.search_history.push("password".into()));
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    type_unsaved(&view, "secret text", cx);
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.vim_input(":s/secret/x/<CR>", window, cx);
+        d.vim_input("/password<CR>", window, cx);
+    });
+    let history = |cx: &mut VisualTestContext| doc.update(cx, |d, cx| d.vim_history_for_tests(cx));
+    assert!(history(cx).contains(&"s/secret/x/".to_string()));
     view.update_in(cx, |this, window, cx| this.set_remember_vim_history(false, window, cx));
-    first.read_with(cx, |d, _| assert!(d.vim.ex_history.is_empty(), "the background tab's history is gone too"));
-    second.read_with(cx, |d, _| assert!(d.vim.search_history.is_empty()));
+    assert_eq!(history(cx), Vec::<String>::new(), "both histories are empty");
 }
 
 /// Security review #4: leaving a document cancels a save prompt's review
@@ -269,7 +276,11 @@ fn moving_between_sides(cx: &mut TestAppContext) {
 /// `:` reaches Vim's command line; and other keys never change text.
 #[gpui_kit::test]
 fn vim_reading_keys(cx: &mut TestAppContext) {
-    use crate::vim::{Key, Mode};
+    use crate::nvim::Mode;
+    use crate::vim::Key;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
     let dir = temp_dir("reading");
     let file = dir.join("doc.md");
     std::fs::write(&file, "# Title\n\nSome text.\n").unwrap();
@@ -289,7 +300,7 @@ fn vim_reading_keys(cx: &mut TestAppContext) {
         assert_eq!(d.editor.read(cx).value().as_ref(), "# Title\n\nSome text.\n", "nothing changed");
         assert!(!d.dirty);
         d.reader_key(Key::Char(':'), window, cx);
-        assert!(d.vim.command_line().is_some(), ": opens Vim's command line");
+        assert!(d.vim.command_line_open(), ": opens Vim's command line");
         d.reader_key(Key::Esc, window, cx);
         d.reader_key(Key::Char('i'), window, cx);
         assert_eq!(d.settings.layout, Layout::Edit, "i goes to the Edit view");
@@ -303,6 +314,9 @@ fn vim_reading_keys(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn half_typed_vim_commands_dont_survive_the_preview(cx: &mut TestAppContext) {
     use crate::vim::Key;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
     let dir = temp_dir("pending");
     let file = dir.join("doc.md");
     std::fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
@@ -313,12 +327,12 @@ fn half_typed_vim_commands_dont_survive_the_preview(cx: &mut TestAppContext) {
     let doc = front(&view, cx);
     doc.update_in(cx, |d, window, cx| {
         d.set_layout(Layout::Edit, cx);
-        d.vim_engine_key(Key::Char('d'), window, cx);
+        d.vim_input("d", window, cx);
         assert_eq!(d.vim.pending_keys(), "d");
         d.set_layout(Layout::Read, cx);
         d.reader_key(Key::Char('i'), window, cx);
-        d.vim_engine_key(Key::Esc, window, cx);
-        d.vim_engine_key(Key::Char('j'), window, cx);
+        d.vim_input("<Esc>", window, cx);
+        d.vim_input("j", window, cx);
         assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\nthree\nfour\n", "nothing deleted");
     });
     std::fs::remove_dir_all(&dir).unwrap();
@@ -637,4 +651,277 @@ fn dont_save_on_an_untitled_last_tab_closes_the_window(cx: &mut TestAppContext) 
     view.update_in(cx, move |this, window, cx| this.remove_doc(id, window, cx));
     let open = cx.cx.update(|cx| cx.windows().contains(&handle));
     assert!(!open, "the window closes");
+}
+
+/// Visual block through the document view: Ctrl-V, then `I` types on
+/// every line; the block is drawn while selecting.
+#[gpui_kit::test]
+fn visual_block_through_the_editor(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("vblock");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        for key in ["<C-v>", "j", "j"] {
+            d.vim_input(key, window, cx);
+        }
+        assert_eq!(d.vim.mode, Mode::VisualBlock, "status: {:?}", d.vim_status().map(|s| s.text));
+        assert_eq!(d.vim_block_for_tests(), vec![0..1, 4..5, 8..9]);
+        for key in ["I", "-", " ", "<Esc>"] {
+            d.vim_input(key, window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "- one\n- two\n- three\n");
+        assert_eq!(d.vim.mode, Mode::Normal);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// How long a Vim key takes through the document view on a large document
+/// (run by hand: `cargo test vim_large_document_timing -- --ignored --nocapture`).
+#[gpui_kit::test]
+#[ignore]
+fn vim_large_document_timing(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("vimlarge");
+    let file = dir.join("doc.md");
+    let text: String = (0..50_000).map(|n| format!("Line {n} of a long document, with some words in it.\n")).collect();
+    std::fs::write(&file, &text).unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("25000G", window, cx);
+        for (label, key) in [("edit (x)", "x"), ("move (j)", "j"), ("insert a letter", "ia")] {
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                d.vim_input(key, window, cx);
+            }
+            eprintln!("{label}: {:?} per key", t.elapsed() / 10);
+        }
+        d.vim_input("<Esc>", window, cx);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A selection made with the mouse is Visual mode's: it shows as VISUAL,
+/// and the next key acts on it.
+#[gpui_kit::test]
+fn a_mouse_selection_is_visual_mode(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("mousesel");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one two three\nfour\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("<Esc>", window, cx);
+        // "two " dragged over.
+        d.editor.update(cx, |e, cx| e.set_selected_range(4..8, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.vim_status().unwrap().mode.as_ref(), "VISUAL");
+        d.vim_input("d", window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one three\nfour\n");
+        assert_eq!(d.vim.mode, Mode::Normal);
+        assert_eq!(d.vim_status().unwrap().mode.as_ref(), "NORMAL");
+        // Dragged backwards, from "four" to the end of the line above.
+        d.editor.update(cx, |e, cx| e.set_selected_range_with_direction(8..14, true, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        d.vim_input("y", window, cx);
+        assert_eq!(d.editor.read(cx).cursor(), 8, "y leaves the cursor at the start");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Text from macOS's text input (an input method, a dead key) goes to
+/// Neovim once it's typed; while it's being composed, the status bar
+/// shows it.
+#[gpui_kit::test]
+fn input_methods_type_into_vim(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    use gpui_kit::EntityInputHandler as _;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("ime");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "x\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("i", window, cx);
+        assert_eq!(d.vim.mode, Mode::Insert);
+        // A dead key (Option-E), then E.
+        d.editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "´", None, window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.vim_status().unwrap().text.as_ref(), "´", "being composed");
+        assert_eq!(d.editor.read(cx).value().as_ref(), "x\n", "not in the text yet");
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "é", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "éx\n");
+        assert_eq!(d.vim.composing, None);
+        // An input method: composed, then committed; and "<" typed as is.
+        d.editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "か", None, window, cx));
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "漢字<", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "é漢字<x\n");
+        // Text with a line break (a text expander's snippet): pasted, so
+        // its line break doesn't press Enter on the command line.
+        d.vim_input("<Esc>:", window, cx);
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "s/x/y/\n:3", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        assert_eq!(d.vim.mode, Mode::CommandLine, "still on the command line");
+        assert_eq!(d.editor.read(cx).value().as_ref(), "é漢字<x\n", "nothing ran");
+        d.vim_input("<Esc>", window, cx);
+        assert_eq!(d.vim.mode, Mode::Normal);
+        // In Normal mode, text (the Character Viewer, dictation) is put in
+        // the text, not taken as commands.
+        d.vim_input("0", window, cx);
+        d.editor.update(cx, |e, cx| e.replace_text_in_range(None, "dd", window, cx));
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, _, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "édd漢字<x\n", "after the cursor, as p puts");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// If Neovim stops (a crash), the next key starts it again, with the
+/// document as the editor has it; nothing typed before is lost.
+#[gpui_kit::test]
+fn vim_survives_neovim_stopping(cx: &mut TestAppContext) {
+    use crate::nvim::Mode;
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("nvimcrash");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        for key in ["j", "A", "!", "<Esc>"] {
+            d.vim_input(key, window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo!\n");
+        d.kill_neovim_for_tests(cx);
+        // The next key: a new Neovim, given the text and cursor.
+        assert!(d.vim_input("x", window, cx), "status: {:?}", d.vim_status().map(|s| s.text));
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\n", "x deleted the !");
+        assert_eq!(d.vim.mode, Mode::Normal);
+        d.vim_input("ggdd", window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "two\n");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A document's Neovim buffer turned into a terminal: the document keeps
+/// its text, says there's no terminal, and Vim carries on with a new buffer.
+#[gpui_kit::test]
+fn a_terminal_leaves_the_document_alone(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("noterm");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input(":call jobstart(['true'], {'term': v:true})<CR>", window, cx);
+        for _ in 0..20 {
+            if d.vim_message.is_some() {
+                break;
+            }
+            d.vim_input("", window, cx);
+        }
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\ntwo\n");
+        assert_eq!(d.vim_message.as_ref().map(|m| m.as_ref()), Some("mscribe's Vim has no terminal"));
+        d.vim_input("jdd", window, cx);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "one\n");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `gx` on a link goes through mscribe's link handling, as a click in the
+/// preview does: a script (relative to the document) isn't run, it's
+/// offered to be shown in Finder.
+#[gpui_kit::test]
+fn gx_follows_links_by_mscribes_rules(cx: &mut TestAppContext) {
+    if crate::nvim::rpc::locate().is_none() {
+        return;
+    }
+    let dir = temp_dir("gx");
+    let file = dir.join("doc.md");
+    let ran = dir.join("ran");
+    let script = dir.join("setup.command");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(&file, "[setup](setup.command)\n").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
+    let open = file.clone();
+    view.update_in(cx, move |this, window, cx| this.open_path(open, window, cx));
+    cx.run_until_parked();
+    let doc = front(&view, cx);
+    doc.update_in(cx, |d, window, cx| {
+        d.set_layout(Layout::Edit, cx);
+        d.vim_input("f(lgx", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked about the script, not run");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!ran.exists(), "the script didn't run");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

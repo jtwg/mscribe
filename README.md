@@ -10,8 +10,7 @@ A Markdown reader and editor for macOS.
 - **Read wide content comfortably.** Choose a readable, wide or full reading width;
   tables that are still too wide scroll sideways, or open in their own window.
 - **Edit your way.** Edit, Split or Read (⌘1–⌘3, or ⌥⌘1–⌥⌘3). Source and preview side by side, scrolling together, or switch
-  between them in one view. Optional Vim keys, including search and replace
-  (`:%s/…/…/g`). Syntax highlighting for code in 35 languages, in the editor and in
+  between them in one view. Optional Vim mode, by way of a built-in Neovim. Syntax highlighting for code in 35 languages, in the editor and in
   fenced code blocks.
 - **Find anything.** ⌘F finds in the source and the rendered text at once, with
   match case, whole word and regular expressions; ⌘G and ⇧⌘G step through matches.
@@ -59,8 +58,13 @@ minutes and installs a normal Mac app in your Applications folder.
 ```sh
 git clone https://github.com/jtwg/mscribe.git
 cd mscribe
+./scripts/build-neovim.sh   # for Vim mode; once, a few minutes
 ./scripts/install.sh
 ```
+
+`build-neovim.sh` builds the Neovim that Vim mode runs and needs **CMake**
+(`brew install cmake`). Skip it if you don't want Vim mode; mscribe then uses an
+`nvim` it finds installed, if any.
 
 This builds `mscribe.app` and installs it in `~/Applications`. Open it from
 Launchpad, Spotlight or that folder, and keep it in the Dock if you like. Because
@@ -99,33 +103,47 @@ opens a file), and `cargo test` runs the tests. Run these from inside the cloned
 folder, so the pinned Rust version is used. Run `cargo fmt` before committing;
 `rustfmt.toml` sets the code style.
 
-`vendor/gpui-base` is a lightly patched copy of one GPUI Kit crate, which Split
-view's scroll sync needs; `vendor/README.md` explains the change.
+`vendor/gpui-base` is a lightly patched copy of one GPUI Kit crate (for Split
+view's scroll sync, Vim's typing and a few fixes); `vendor/README.md` explains the
+changes. The tests for Vim mode run against Neovim, and are skipped if there's none:
+run `scripts/build-neovim.sh` first, then put `vendor/neovim/nvim/bin` on your `PATH`
+or have `nvim` installed.
 
 ## Vim mode
 
-Vim mode is off by default. Turn it on in **Settings → Editor**. It's a Vim
-built into mscribe, not a connection to an installed Vim or Neovim, and it covers
-the everyday commands rather than all of Vim.
+Vim mode is off by default. Turn it on in **Settings → Editor**. It's real Vim:
+mscribe runs its own copy of [Neovim](https://neovim.io) behind the editor and
+sends it your keys, so motions, operators, text objects, counts, `.`, macros,
+registers, marks, Visual, Visual Line and Visual Block modes, `:s`, `:g`, `:normal`
+and the rest work as they do in Vim. It doesn't use a Vim or Neovim you have
+installed, or your configuration.
 
-**In the editor:**
+**How it fits into mscribe:**
 
-- **Modes:** Normal, Insert, Visual and Visual Line, with counts (`3dw`, `5j`).
-- **Motions:** `h j k l`, `w b e` and `W B E`, `0 ^ $`, `gg G`, `{ }`, `%`,
-  `f F t T` with `;` and `,`, and searching with `/ ? n N * #`.
-- **Operators:** `d c y > <` with motions and text objects, plus `dd cc yy`,
-  `x X s S D C Y r J ~ p P`, and `o O i a I A` to start typing.
-- **Text objects:** words (`iw aw iW aW`), quotes (`i" a" i' a' ` and backticks)
-  and brackets (`i( a( ib i[ i{ iB i<` and their `a` forms).
-- **Commands:** `:w`, `:q`, `:q!`, `:wq` / `:x`, `:noh`, `:12` or `:$` (go to a
-  line), and `:s/…/…/` with Vim-style patterns and flags, over a range (`%`, `12,20`,
-  `.,$`, `'<,'>`, with `+N` / `-N`). `:` and `/` keep a history (↑ ↓), remembered
-  between launches unless you turn that off in Settings.
+- **Saving and closing** are mscribe's: `:w` saves the document, `:q` closes its
+  tab (asking about unsaved changes), and `:wq`, `:x`, `ZZ` and `ZQ` do what you'd
+  expect. `:w other.md` is refused, and `:e` and `gf` don't open other files.
+- **Links:** `gx` opens the link under the cursor as clicking it in the preview
+  does, by the same rules: apps and scripts are only shown in Finder, and links
+  that hand off to other apps ask first.
+- **Windows:** Ctrl-W `h` / `l` / `w` move between the sides of a split window,
+  and Ctrl-W `v` or `:vsplit` splits it. mscribe splits side by side only, so
+  Ctrl-W `s` and `:split` say so instead.
+- **Clipboard:** yanks, deletes and puts use the macOS clipboard, as with
+  `clipboard=unnamedplus`. Turn that off in Settings to keep them inside Vim;
+  `"+` and `"*` always use the clipboard. ⌘C copies a Visual selection, and ⌘V
+  pastes.
 - **Undo:** `u`, Ctrl-R and ⌘Z undo whole Vim changes.
-- **Paging:** Ctrl-D, Ctrl-U, Ctrl-F and Ctrl-B, in Normal and Visual mode.
-- **Ctrl-G** shows the file, its line count and your position.
-- **Windows:** Ctrl-W `h` / `l` / `w` move between the sides of a split window, and
-  Ctrl-W `v` splits it. `:q` closes the document's tab.
+- **Scrolling:** `zz`, `zt`, `zb`, Ctrl-E, Ctrl-Y and paging move the view, and
+  `H`, `M` and `L` go to what's on screen.
+- **The mouse:** click to move the cursor; drag to select, and the selection is
+  Visual mode's (the next key acts on it).
+- **Typing:** input methods, dead keys and press-and-hold accents work in Insert
+  mode and on the command line.
+- **History:** `:` and `/` keep their history between launches, unless you turn
+  that off in Settings.
+- Tabs are 2 columns wide, and the Tab key types spaces (Ctrl-V Tab types a tab),
+  as in the editor.
 
 **In the preview** (the Read view, or the preview side of Split view), Vim keys
 read rather than edit, as in `less`: `j k` and Ctrl-E / Ctrl-Y scroll a line,
@@ -134,17 +152,20 @@ top and bottom, `/` opens the find bar and `n N` step through matches. `i` switc
 to the Edit view, typing where you were reading. Nothing else changes the text.
 The status bar shows **READ**.
 
-**Not included:**
+**Not included:** a `vimrc` or `init.lua`, plugins, `:help`, diff mode, and
+Neovim's own windows, tabs and terminal.
 
-- `.` (repeat), macros (`q`, `@`), marks (`m`, `` ` ``, `'`) and named registers
-  (`"a`). Yanks and deletes share one register, separate from the system
-  clipboard (use ⌘C and ⌘V for that).
-- Visual Block mode: Ctrl-V selects whole lines, like `V`.
-- `gj` / `gk` by wrapped line: `j` and `k` move by line in the file.
-- Most other `:` commands: no `:e`, `:set`, `:split`, `:g`, `:normal`, `:d` or `:m`
-  on ranges, and no `:help`.
-- Insert-mode commands such as Ctrl-W, Ctrl-R and Ctrl-O.
-- A `.vimrc`, key remapping and plugins.
+**About the Neovim in mscribe:** it's built from Neovim's release source by
+`scripts/build-neovim.sh`, without the two libraries Neovim's own builds include
+under the LGPL (terminal support and diff mode, which mscribe doesn't use);
+`vendor/neovim-patches/README.md` lists the changes. Its version reads
+`v0.13.0-mscribe`. It runs with no configuration, plugins, modelines, swap or
+history files of its own, no runtime files but its own, and no server socket, so neither a document nor another
+program can make it do anything. What you type is another matter: like any Vim, it
+can run shell commands (`:!`) and read and write files (`:r`, `writefile()`), with
+mscribe's access to your files (in the App Store build, only inside mscribe's
+sandbox). It reads the clipboard only when it pastes from it, and never what a
+password manager marks as private.
 
 ## Themes
 
@@ -181,8 +202,10 @@ The supported, signed build will be available on the Mac App Store.
 mscribe uses third-party libraries under their own licenses, including GPUI Kit
 and GPUI (Apache-2.0; one GPUI Kit crate is included, with a small change, in
 `vendor/`), Lucide icons (ISC), the Young Serif font (SIL Open Font License,
-`assets/fonts/OFL.txt`) and the Tree-sitter grammars used for syntax
-highlighting (MIT or Apache-2.0).
+`assets/fonts/OFL.txt`), the Tree-sitter grammars used for syntax
+highlighting (MIT or Apache-2.0), and Neovim for Vim mode (Apache-2.0 and the Vim
+license, `assets/licenses/neovim-LICENSE.txt`, with libraries under MIT-style
+licenses; built without its LGPL ones).
 
 ## Contributing
 

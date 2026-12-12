@@ -602,7 +602,14 @@ impl SettingsWindow {
                                     main.set_remember_vim_history(on, window, cx)
                                 });
                             })),
-                    ),
+                    )
+                    .child(check(
+                        "vim-clipboard",
+                        "Yank, delete and put use the clipboard",
+                        s.vim_clipboard,
+                        |s, v| s.vim_clipboard = v,
+                        cx,
+                    )),
             ))
             .child(row(
                 "Editor:",

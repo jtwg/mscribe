@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecorationCollection, Redo, Undo};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Paste, RangeDecorationCollection, Redo, Undo};
 use gpui_kit::component::text::{TableData, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_resizable, resizable_panel};
@@ -28,7 +28,6 @@ use crate::fonts;
 use crate::library;
 use crate::links::{self, FileRisk, LinkTarget};
 use crate::settings::{Layout, ReadingWidth, Settings};
-use crate::vim::{Vim, history::History};
 use crate::watcher::Change;
 
 /// What a document tells its window.
@@ -77,15 +76,16 @@ pub(super) struct DocView {
     pub(super) plain_text: bool,
     /// Its file is being read in the background.
     pub(super) loading: bool,
-    pub(super) vim: Vim,
+    pub(super) vim: super::vim_adapter::VimDoc,
     /// Vim's cursor in Visual modes, where the editor's caret sits at the
     /// selection edge instead.
     pub(super) vim_head: usize,
     pub(super) vim_message: Option<SharedString>,
     pub(super) block_cursor: Option<RangeDecorationCollection>,
     pub(super) block_cursor_at: Option<std::ops::Range<usize>>,
-    /// Undo history while Vim is on: one step per Vim change.
-    pub(super) vim_undo: History,
+    /// The Visual block ranges drawn, and the decorations drawing them.
+    pub(super) block_drawn: Vec<std::ops::Range<usize>>,
+    pub(super) visual_block: Option<gpui_kit::component::input::TextDecorationCollection>,
     /// Find: the bar, the query and its matches in this document.
     pub(super) find: find::FindState,
     /// Split view's scroll sync.
@@ -163,12 +163,13 @@ impl DocView {
             pending_anchor: None,
             plain_text: true,
             loading: false,
-            vim: super::vim_adapter::new_vim(),
+            vim: Default::default(),
             vim_head: 0,
             vim_message: None,
             block_cursor: None,
             block_cursor_at: None,
-            vim_undo: History::default(),
+            block_drawn: Vec::new(),
+            visual_block: None,
             find: find::FindState::default(),
             scroll_sync: scroll_sync::ScrollSync::default(),
             review: None,
@@ -203,7 +204,7 @@ impl DocView {
             self.reset_vim(cx);
         }
         if old.remember_vim_history && !self.settings.remember_vim_history {
-            self.forget_vim_history();
+            self.forget_vim_history(cx);
         }
         cx.notify();
     }
@@ -278,6 +279,7 @@ impl DocView {
         let text = self.editor.read(cx).value().to_string();
         self.set_kind(path, &text, cx);
         self.sync_preview(cx);
+        self.rename_vim_buffer(path, cx);
     }
 
     /// A file or folder was moved or renamed: follow it if it's (or holds)
@@ -301,7 +303,7 @@ impl DocView {
         // mustn't run later, on keys typed after coming back (security
         // review #10).
         if layout == Layout::Read {
-            self.vim.cancel_pending();
+            self.cancel_vim(cx);
         }
         // Search what's now on screen: the source, the rendered text or both.
         self.schedule_find_refresh(cx);
@@ -397,16 +399,9 @@ impl DocView {
                 self.forget_matches_before_text_change(cx);
                 self.set_kind(&path, &text, cx);
                 self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
-                // A new document starts in Normal mode; command history carries over.
-                let (ex, search) =
-                    (std::mem::take(&mut self.vim.ex_history), std::mem::take(&mut self.vim.search_history));
-                self.vim = Vim::default();
-                self.vim.ex_history = ex;
-                self.vim.search_history = search;
+                // A new document gets a new Vim buffer, in Normal mode.
                 self.vim_head = 0;
-                self.vim_message = None;
-                self.vim_undo.clear();
-                self.apply_vim_mode(cx);
+                self.reset_vim(cx);
                 self.dirty = false;
                 self.disk_text = Some(self.editor.read(cx).value().to_string());
                 self.disk_notice = None;
@@ -618,7 +613,7 @@ impl DocView {
     }
 
     /// Follow a link clicked in the preview.
-    fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_link_from(href, self.file.clone(), window, cx);
     }
 
@@ -1061,6 +1056,15 @@ impl Render for DocView {
                 if this.vim_owns_undo() {
                     cx.stop_propagation();
                     this.vim_undo_redo(false, 1, window, cx);
+                }
+            }))
+            // ⌘V goes to Vim too, as typed text (the editor is read-only).
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.vim_owns_undo() {
+                    cx.stop_propagation();
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        this.vim_paste(&text, window, cx);
+                    }
                 }
             }))
             .child(

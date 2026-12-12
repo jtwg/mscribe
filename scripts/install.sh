@@ -66,6 +66,31 @@ cp "target/release/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 # The About window's font is built in; its license goes with it.
 cp assets/fonts/OFL.txt "$APP/Contents/Resources/YoungSerif-OFL.txt"
 
+# ---- Neovim, for Vim mode ----------------------------------------------------
+# From vendor/neovim (scripts/build-neovim.sh). Only what editing needs:
+# mscribe never sets a file type, so syntax files, help, colour schemes,
+# spelling and the like would never load.
+NVIM_DIR=vendor/neovim/nvim
+if [ -x "$NVIM_DIR/bin/nvim" ]; then
+    mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/nvim/runtime"
+    cp "$NVIM_DIR/bin/nvim" "$APP/Contents/Helpers/nvim"
+    RUNTIME="$NVIM_DIR/share/nvim/runtime"
+    for part in lua autoload; do
+        cp -R "$RUNTIME/$part" "$APP/Contents/Resources/nvim/runtime/"
+    done
+    # Its start-up files (filetype.lua, ftplugin.vim…), and the syntax
+    # loader it runs at start-up (no syntax files themselves).
+    find "$RUNTIME" -maxdepth 1 -type f \( -name '*.vim' -o -name '*.lua' \) -exec cp {} "$APP/Contents/Resources/nvim/runtime/" \;
+    mkdir -p "$APP/Contents/Resources/nvim/runtime/syntax"
+    for f in syntax synload nosyntax; do
+        cp "$RUNTIME/syntax/$f.vim" "$APP/Contents/Resources/nvim/runtime/syntax/"
+    done
+    # Its licence (Apache 2.0, the Vim licence, and its libraries') goes with it.
+    cp assets/licenses/neovim-LICENSE.txt "$APP/Contents/Resources/nvim/LICENSE.txt"
+else
+    say "Neovim not found in vendor/neovim: Vim mode will need an nvim on the PATH (run scripts/build-neovim.sh)"
+fi
+
 # ---- Icon ----------------------------------------------------------------
 # Put a 1024x1024 PNG at assets/icon/mscribe.png (or a ready-made
 # assets/icon/mscribe.icns) and it is used automatically.
@@ -182,6 +207,11 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null || fail "Info.plist is invali
 
 say "Signing for this Mac (ad hoc, with the hardened runtime)"
 # The hardened runtime stops other code being injected into mscribe.
+# Neovim first: the app's signature covers it.
+if [ -f "$APP/Contents/Helpers/nvim" ]; then
+    codesign --force --options runtime --entitlements assets/macos/nvim.entitlements --sign - \
+        "$APP/Contents/Helpers/nvim" >/dev/null 2>&1 || fail "codesign failed (Neovim)."
+fi
 codesign --force --options runtime --sign - "$APP" >/dev/null 2>&1 || fail "codesign failed."
 
 if [ "$INSTALL" = 0 ]; then

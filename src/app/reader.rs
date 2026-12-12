@@ -19,7 +19,7 @@ use gpui_kit::*;
 use super::doc::DocView;
 use super::find::Find;
 use crate::settings::Layout;
-use crate::vim::{Key, Mode};
+use crate::vim::Key;
 
 /// Keys typed so far: a count, or the first `g` of `gg`.
 #[derive(Default)]
@@ -61,12 +61,12 @@ impl DocView {
     pub(super) fn reader_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // `:` commands, Ctrl-W and Ctrl-G go to Vim as in the editor (they
         // don't edit text unless asked to, by :s say).
-        let to_vim = self.vim.command_line().is_some()
+        let to_vim = self.vim.command_line_open()
             || self.vim.pending_keys() == "^W"
             || matches!(key, Key::Char(':') | Key::Ctrl('w') | Key::Ctrl('g'));
         if to_vim {
             self.reader_reset();
-            return self.vim_engine_key(key, window, cx);
+            return self.vim_reader_key(&key, window, cx);
         }
 
         let line = px(self.settings.text_size * self.settings.reading_line_height);
@@ -135,15 +135,15 @@ impl DocView {
         let at = self.preview_top_source_offset(cx).unwrap_or(0);
         // Nothing half-typed in the editor before carries over (security
         // review #10).
-        self.vim.cancel_pending();
+        self.cancel_vim(cx);
         self.set_layout(Layout::Edit, cx);
-        self.vim.mode = Mode::Insert;
         self.vim_head = at;
         self.editor.update(cx, |e, cx| {
             e.set_selected_range(at..at, cx);
             e.reveal_offset(at, cx);
             e.focus(window, cx);
         });
-        self.apply_vim_mode(cx);
+        // Neovim's cursor follows the editor's, then `i` starts typing there.
+        self.vim_input("i", window, cx);
     }
 }
