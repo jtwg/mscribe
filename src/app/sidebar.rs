@@ -351,9 +351,14 @@ impl MainWindow {
 
     fn trash_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let target = path.clone();
-        let go = move |this: &mut Self, _window: &mut Window, cx: &mut Context<Self>| {
+        let go = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             match crate::trashing::move_to_trash(&path) {
                 Ok(trashed) => {
+                    // ⌘Z goes where the focus is: with none (the right-click
+                    // menu closed), it wouldn't reach the window.
+                    if window.focused(cx).is_none() {
+                        window.focus(&this.focus_handle, cx);
+                    }
                     this.rescan_containing(&path, cx);
                     this.status = Some(Status::info(format!(
                         "Moved \u{201c}{}\u{201d} to the Trash: \u{2318}Z puts it back",

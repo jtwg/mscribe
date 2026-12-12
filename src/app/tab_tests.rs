@@ -976,3 +976,28 @@ fn move_to_trash_and_undo(cx: &mut TestAppContext) {
     crate::trashing::put_back(&in_trash, &folder).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ⌘Z puts a trashed file back even when nothing has the focus (as after
+/// the sidebar's right-click menu closes).
+#[gpui_kit::test]
+fn undo_trash_without_focus(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Undo;
+    let dir = temp_dir("trashnofocus");
+    let file = dir.join("note.md");
+    std::fs::write(&file, "keep").unwrap();
+    let (view, cx) = window(cx);
+    view.update_in(cx, |_, window, cx| window.blur(cx));
+    let f = file.clone();
+    view.update_in(cx, move |this, window, cx| this.trash(f, window, cx));
+    cx.run_until_parked();
+    assert!(!file.exists(), "trashed");
+    cx.dispatch_action(Undo);
+    cx.run_until_parked();
+    let left = view.read_with(cx, |this, _| this.trashed.last().cloned());
+    if let Some((_, in_trash)) = &left {
+        let _ = crate::trashing::put_back(in_trash, &file);
+    }
+    assert!(left.is_none(), "⌘Z didn't reach the window");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
