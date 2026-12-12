@@ -122,8 +122,10 @@ installed, or your configuration.
 
 - **Saving and closing** are mscribe's: `:w` saves the document, `:q` closes its
   tab (asking about unsaved changes), and `:wq`, `:x`, `ZZ` and `ZQ` do what you'd
-  expect. Neovim can't write files itself or open others (`:w other.md`, `:e` and
-  `gf` don't).
+  expect. `:w other.md` is refused, and `:e` and `gf` don't open other files.
+- **Links:** `gx` opens the link under the cursor as clicking it in the preview
+  does, by the same rules: apps and scripts are only shown in Finder, and links
+  that hand off to other apps ask first.
 - **Windows:** Ctrl-W `h` / `l` / `w` move between the sides of a split window,
   and Ctrl-W `v` or `:vsplit` splits it. mscribe splits side by side only, so
   Ctrl-W `s` and `:split` say so instead.
@@ -158,7 +160,7 @@ Neovim's own windows, tabs and terminal.
 under the LGPL (terminal support and diff mode, which mscribe doesn't use);
 `vendor/neovim-patches/README.md` lists the changes. Its version reads
 `v0.13.0-mscribe`. It runs with no configuration, plugins, modelines, swap or
-history files of its own, and no server socket, so neither a document nor another
+history files of its own, no runtime files but its own, and no server socket, so neither a document nor another
 program can make it do anything. What you type is another matter: like any Vim, it
 can run shell commands (`:!`) and read and write files (`:r`, `writefile()`), with
 mscribe's access to your files (in the App Store build, only inside mscribe's
