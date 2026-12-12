@@ -54,7 +54,8 @@ pub struct Settings {
     pub layout: Layout,
     pub width: ReadingWidth,
     pub sidebar_visible: bool,
-    /// The sidebar's width, as last dragged (points).
+    /// The sidebar's width (points): each window keeps its own (in the
+    /// session); this is the last one saved, which new windows start with.
     pub sidebar_width: f32,
     /// The file open when mscribe last quit.
     pub last_file: Option<PathBuf>,

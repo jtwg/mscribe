@@ -252,6 +252,7 @@ impl MainWindow {
             },
             state,
             sidebar_visible: self.settings.sidebar_visible,
+            sidebar_width: Some(self.settings.sidebar_width),
             focused_group: focused_group.min(groups.len().saturating_sub(1)),
             groups,
         }
@@ -288,6 +289,7 @@ impl MainWindow {
         self.groups = groups;
         self.focused_group = saved.focused_group.min(self.groups.len() - 1);
         self.settings.sidebar_visible = saved.sidebar_visible;
+        self.settings.sidebar_width = saved.sidebar_width.unwrap_or(super::sidebar::SIDEBAR_WIDTH);
         let front = self.doc().clone();
         front.update(cx, |d, cx| d.focus(window, cx));
         self.settings.last_file = front.read(cx).file.clone();
@@ -328,11 +330,13 @@ impl MainWindow {
     /// Settings changed in another window: take everything but this
     /// window's own view of its document, and apply it (without sending it
     /// on again).
-    fn receive_settings(&mut self, mut new: Settings, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn receive_settings(&mut self, mut new: Settings, window: &mut Window, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.settings, Settings::default());
         new.layout = old.layout;
         new.width = old.width;
         new.sidebar_visible = old.sidebar_visible;
+        // Each window's sidebar is as wide as it was dragged there.
+        new.sidebar_width = old.sidebar_width;
         new.last_file = old.last_file.clone();
 
         // Folders added or removed elsewhere.
