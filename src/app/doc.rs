@@ -81,6 +81,9 @@ pub(super) struct DocView {
     /// it went back from: Go → Back and Forward.
     pub(super) back: Vec<PathBuf>,
     pub(super) forward: Vec<PathBuf>,
+    /// Whether the file is a help page, kept for the file it was worked out
+    /// for (it's asked on every key and redraw; working it out reads disk).
+    pub(super) help_page: std::cell::RefCell<Option<(PathBuf, bool)>>,
     /// The editor takes no typing (Vim has it, or it's a help page): given
     /// to the editor each time it's drawn, which would otherwise make it
     /// editable again (see `apply_vim_mode`).
@@ -174,6 +177,7 @@ impl DocView {
             vim: Default::default(),
             back: Vec::new(),
             forward: Vec::new(),
+            help_page: Default::default(),
             editor_readonly: false,
             vim_head: 0,
             vim_message: None,

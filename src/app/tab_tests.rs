@@ -1160,6 +1160,20 @@ fn help_pages_are_read_only(cx: &mut TestAppContext) {
         d.save_then(window, cx, |_, _, _| {});
         assert_eq!(d.status.as_ref().map(|s| s.text.to_string()).as_deref(), Some("Help pages can\u{2019}t be changed"));
     });
+    // Rename… and Move To… leave it where it is (moving it would take it
+    // out of the app).
+    for action in ["rename", "move"] {
+        view.update_in(cx, |this, window, cx| {
+            this.doc().clone().update(cx, |d, _| d.status = None);
+            if action == "rename" { this.rename_document(window, cx) } else { this.move_document(window, cx) }
+        });
+        cx.run_until_parked();
+        assert!(index.is_file(), "{action}: still there");
+        assert!(!cx.has_pending_prompt());
+        let shown = doc.read_with(cx, |d, _| d.status.as_ref().map(|s| s.text.to_string()));
+        assert_eq!(shown.as_deref(), Some("Help pages can\u{2019}t be changed"), "{action}");
+        assert!(view.read_with(cx, |this, _| this.rename.is_none()), "{action}: no rename field");
+    }
     // Vim on: still read-only, and Vim leaves it alone.
     view.update_in(cx, |this, window, cx| this.set_vim_enabled(true, window, cx));
     cx.run_until_parked();

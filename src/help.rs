@@ -7,8 +7,14 @@ use std::path::{Path, PathBuf};
 /// The first page, Help → mscribe Help.
 pub const INDEX: &str = "mscribe Help.md";
 
-/// The help folder: in the app, or, run from source, the source's.
+/// The help folder: in the app, or, run from source, the source's. Found
+/// once.
 pub fn dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(find_dir).clone()
+}
+
+fn find_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     if let Some(contents) = exe.parent().and_then(Path::parent) {
         let bundled = contents.join("Resources/help");

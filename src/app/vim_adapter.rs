@@ -865,7 +865,16 @@ impl DocView {
 
     /// One of mscribe's help pages, which are read-only.
     pub(super) fn is_help(&self) -> bool {
-        self.file.as_deref().is_some_and(crate::help::is_help)
+        let Some(file) = self.file.as_ref() else { return false };
+        let mut known = self.help_page.borrow_mut();
+        match known.as_ref() {
+            Some((for_file, help)) if for_file == file => *help,
+            _ => {
+                let help = crate::help::is_help(file);
+                *known = Some((file.clone(), help));
+                help
+            }
+        }
     }
 
     pub(super) fn vim_owns_undo(&self) -> bool {

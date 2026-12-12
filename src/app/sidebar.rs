@@ -421,6 +421,21 @@ impl MainWindow {
     // ---- File menu: the open document ---------------------------------------
 
     /// File > Duplicate: copy the open document and open the copy.
+    /// Help pages are part of the app: never renamed or moved (that would
+    /// take them out of the app, and break its signature). True if the
+    /// document in front is one, after saying so.
+    fn refuse_help_change(&mut self, cx: &mut Context<Self>) -> bool {
+        let doc = self.doc().clone();
+        if !doc.read(cx).is_help() {
+            return false;
+        }
+        doc.update(cx, |d, cx| {
+            d.status = Some(Status::info("Help pages can\u{2019}t be changed"));
+            cx.notify();
+        });
+        true
+    }
+
     pub(super) fn duplicate_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc().clone();
         let Some(file) = doc.read(cx).file.clone() else { return };
@@ -445,6 +460,9 @@ impl MainWindow {
     /// File > Rename…: in place in the sidebar when the file is listed
     /// there, otherwise through a save panel.
     pub(super) fn rename_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_help_change(cx) {
+            return;
+        }
         let Some(file) = self.doc().read(cx).file.clone() else { return };
         if self.root_of(&file).is_some() {
             // Make sure its row is visible.
@@ -464,6 +482,9 @@ impl MainWindow {
 
     /// File > Move To…: choose a new name and folder in a save panel.
     pub(super) fn move_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_help_change(cx) {
+            return;
+        }
         let Some(file) = self.doc().read(cx).file.clone() else { return };
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
