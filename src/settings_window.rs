@@ -3,7 +3,7 @@
 //! changes applying immediately, no minimize or zoom.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Disableable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState};
@@ -579,6 +579,8 @@ impl SettingsWindow {
                 }))
             };
         let vim = s.vim_enabled;
+        // Looked for each time, so a Neovim installed meanwhile is found.
+        let has_neovim = crate::nvim::rpc::locate().is_some();
         let history = s.remember_vim_history;
         v_flex()
             .gap_4()
@@ -586,12 +588,17 @@ impl SettingsWindow {
                 "Vim:",
                 v_flex()
                     .gap_2()
-                    .child(Checkbox::new("vim").label("Use Vim keys in the editor").checked(vim).on_click(cx.listener(
-                        move |this, checked: &bool, _, cx| {
-                            let on = *checked;
-                            this.with_main(cx, move |main, window, cx| main.set_vim_enabled(on, window, cx));
-                        },
-                    )))
+                    .child(
+                        Checkbox::new("vim")
+                            .label("Use Vim keys in the editor")
+                            .checked(vim && has_neovim)
+                            .disabled(!has_neovim)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                let on = *checked;
+                                this.with_main(cx, move |main, window, cx| main.set_vim_enabled(on, window, cx));
+                            })),
+                    )
+                    .when(!has_neovim, |this| this.child(hint(NO_NEOVIM_HINT, cx.theme().muted_foreground)))
                     .child(
                         Checkbox::new("vim-history")
                             .label("Remember : and / history between launches")
@@ -662,6 +669,11 @@ fn pane_title(pane: SettingsPane) -> &'static str {
 }
 
 /// A labelled settings row: right-aligned label, then the control.
+/// Shown under the Vim checkbox when there's no Neovim to run.
+const NO_NEOVIM_HINT: &str = "Vim keys need Neovim, which this copy of mscribe doesn't include. \
+Install it with Homebrew (brew install neovim), or build it with scripts/build-neovim.sh \
+and run scripts/install.sh again.";
+
 fn row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
     h_flex().gap_4().items_start().child(div().w(px(150.)).pt_1().text_right().child(label)).child(control)
 }
