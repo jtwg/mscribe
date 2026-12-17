@@ -146,7 +146,11 @@ impl MainWindow {
     pub fn new(open: Option<PathBuf>, restore_last: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Tests each start from the defaults: the settings file they share
         // is saved by tests running at the same time.
-        let settings = if cfg!(test) { Settings::default() } else { Settings::load() };
+        let mut settings = if cfg!(test) { Settings::default() } else { Settings::load() };
+        // Saved on, but Neovim has gone since: start with it off.
+        if settings.vim_enabled && crate::nvim::rpc::locate().is_none() {
+            settings.vim_enabled = false;
+        }
         let mut subs = Vec::new();
         subs.push(cx.observe_window_activation(window, |this, window, cx| this.became_active(window, cx)));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
@@ -519,7 +523,11 @@ impl MainWindow {
     }
 
     /// Turn Vim on or off, in every document.
+    /// It stays off without a Neovim to run (Settings says why).
     pub(crate) fn set_vim_enabled(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if enabled && crate::nvim::rpc::locate().is_none() {
+            return;
+        }
         self.settings.vim_enabled = enabled;
         self.save_settings(cx);
         self.share(window, cx);

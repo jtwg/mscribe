@@ -63,8 +63,11 @@ cd mscribe
 ```
 
 `build-neovim.sh` builds the Neovim that Vim mode runs and needs **CMake**
-(`brew install cmake`). Skip it if you don't want Vim mode; mscribe then uses an
-`nvim` it finds installed, if any.
+(`brew install cmake`). `install.sh` puts it inside the app, so if you build it
+later, run `install.sh` again. Skip it if you don't want Vim mode; mscribe then
+uses an `nvim` installed in `/opt/homebrew/bin` or `/usr/local/bin` (Homebrew's),
+found when you turn Vim on, with no reinstall. With neither, the Vim setting stays
+off and says why.
 
 This builds `mscribe.app` and installs it in `~/Applications`. Open it from
 Launchpad, Spotlight or that folder, and keep it in the Dock if you like. Because

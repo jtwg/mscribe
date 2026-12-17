@@ -90,7 +90,7 @@ if [ -x "$NVIM_DIR/bin/nvim" ]; then
     # Its licence (Apache 2.0, the Vim licence, and its libraries') goes with it.
     cp assets/licenses/neovim-LICENSE.txt "$APP/Contents/Resources/nvim/LICENSE.txt"
 else
-    say "Neovim not found in vendor/neovim: Vim mode will need an nvim on the PATH (run scripts/build-neovim.sh)"
+    say "Neovim not found in vendor/neovim, so it isn't bundled: Vim mode stays off unless an nvim is in /opt/homebrew/bin or /usr/local/bin. To bundle it, run scripts/build-neovim.sh, then this script again."
 fi
 
 # ---- Icon ----------------------------------------------------------------
