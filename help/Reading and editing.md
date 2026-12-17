@@ -18,11 +18,12 @@ in the rendered page. Turn that off with **View → Sync Scrolling**.
 
 ## Reading width
 
-In Read view, choose how wide the text runs with **View → Reading Width**:
+In Read and Split views, choose how wide the preview runs with **View → Reading Width**
+or the width buttons in the tab bar:
 
 - **Readable:** a comfortable line length for prose.
 - **Wide:** more room for tables and code.
-- **Full:** the whole window.
+- **Full:** all the room there is (the whole window, or the whole preview pane).
 
 Tables still too wide for the page scroll sideways. Click **Open in Window ↗** below a
 table to see it in its own window, as wide as you like.

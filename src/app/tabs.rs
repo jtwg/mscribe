@@ -706,9 +706,10 @@ impl MainWindow {
                     doc.update(cx, |d, cx| d.set_layout(this_layout, cx));
                 }))
         };
-        // Reading width applies to Read view only: elsewhere the buttons stay,
-        // disabled, as the menu's items do, so the bar keeps its shape.
-        let reading = markdown && layout == Layout::Read;
+        // Reading width applies wherever the preview shows (Read and Split):
+        // in Edit the buttons stay, disabled, as the menu's items do, so the
+        // bar keeps its shape.
+        let reading = markdown && layout != Layout::Edit;
         let width_button = |name: &str, icon: IconName, tip: &'static str, this_width: ReadingWidth| {
             Button::new(id(name))
                 .icon(icon)

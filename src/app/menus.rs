@@ -114,7 +114,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
         action,
         os_action: None,
         checked: on,
-        disabled: layout != Layout::Read,
+        disabled: layout == Layout::Edit,
     };
     let width = settings.width;
     vec![
@@ -183,7 +183,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             // Two documents side by side, or back to one.
             MenuItem::action("Split Right / Join", SplitRight),
             MenuItem::separator(),
-            // Reading width only applies in the Read view; elsewhere the
+            // Reading width applies where the preview shows; in Edit the
             // items stay listed but disabled, per the HIG.
             MenuItem::submenu(Menu::new("Reading Width").items([
                 width_item("Readable", Box::new(WidthReadable), width == ReadingWidth::Readable),
