@@ -41,18 +41,51 @@ pub enum OnDisk {
     Unreadable(String),
 }
 
+/// Which version of a file this is: where it is on the drive, its size and
+/// when it was last changed. Any rewrite changes at least one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self { dev: meta.dev(), ino: meta.ino(), len: meta.len(), modified: meta.modified().ok() }
+    }
+}
+
+/// What the user chose to replace, whatever the file holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Replace {
+    #[default]
+    Nothing,
+    /// Whatever is there (the save panel asked about it).
+    Anything,
+    /// This version only (Keep My Version on a file that can't be read):
+    /// rewritten again, it's asked about again.
+    Version(Stamp),
+}
+
 /// Read the open file to compare it, with the limits opening a file has
 /// (size, plain files only), so a huge file, a device or a pipe put in its
 /// place can't hang or exhaust the app. Only a missing file is `Missing`:
 /// any other failure is `Unreadable`, never taken for a deletion.
-pub fn read(path: &std::path::Path) -> OnDisk {
+/// The stamp is the file's version as read (`None` when it couldn't be had).
+pub fn read(path: &std::path::Path) -> (OnDisk, Option<Stamp>) {
     match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnDisk::Missing,
-        Err(e) => OnDisk::Unreadable(e.to_string()),
-        Ok(_) => match crate::library::read_text(path) {
-            Ok(text) => OnDisk::Text(text),
-            Err(reason) => OnDisk::Unreadable(reason),
-        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (OnDisk::Missing, None),
+        Err(e) => (OnDisk::Unreadable(e.to_string()), None),
+        Ok(meta) => {
+            let read = match crate::library::read_text(path) {
+                Ok(text) => OnDisk::Text(text),
+                Err(reason) => OnDisk::Unreadable(reason),
+            };
+            (read, Some(Stamp::of(&meta)))
+        }
     }
 }
 
@@ -64,22 +97,39 @@ pub enum BeforeSave {
     Write,
     /// Another app's version, which mscribe hasn't caught up with.
     Changed(String),
-    /// It's there but can't be read as text, so it can't be checked.
-    Unreadable(String),
+    /// It's there but can't be read as text, so it can't be checked; with
+    /// the version it is, if that could be had.
+    Unreadable(String, Option<Stamp>),
 }
 
 /// Check the file before saving over it. `last_known` is the text mscribe
 /// last loaded or saved (`None` when it has none: a file deleted by another
-/// app, so anything there now is someone else's). `replace_chosen`: the
-/// user already chose to replace what's there (the save panel's Replace,
-/// or Keep My Version on a file that can't be read).
-pub fn before_save(on_disk: OnDisk, last_known: Option<&str>, editor: &str, replace_chosen: bool) -> BeforeSave {
+/// app, so anything there now is someone else's). `chosen`: what the user
+/// already chose to replace (the save panel's Replace, or Keep My Version
+/// on a file that can't be read), against `stamp`, the version there now.
+pub fn before_save(
+    (on_disk, stamp): (OnDisk, Option<Stamp>),
+    last_known: Option<&str>,
+    editor: &str,
+    chosen: &Replace,
+) -> BeforeSave {
     match on_disk {
         OnDisk::Missing => BeforeSave::Write,
-        _ if replace_chosen => BeforeSave::Write,
-        OnDisk::Unreadable(reason) => BeforeSave::Unreadable(reason),
+        _ if chosen.covers(stamp.as_ref()) => BeforeSave::Write,
+        OnDisk::Unreadable(reason) => BeforeSave::Unreadable(reason, stamp),
         OnDisk::Text(disk) if Some(disk.as_str()) == last_known || disk == editor => BeforeSave::Write,
         OnDisk::Text(disk) => BeforeSave::Changed(disk),
+    }
+}
+
+impl Replace {
+    /// Whether the choice covers the file as it is now (`stamp`).
+    pub fn covers(&self, stamp: Option<&Stamp>) -> bool {
+        match self {
+            Replace::Nothing => false,
+            Replace::Anything => true,
+            Replace::Version(chosen) => stamp == Some(chosen),
+        }
     }
 }
 
@@ -109,22 +159,31 @@ mod tests {
 
     #[test]
     fn before_saving() {
-        let text = |s: &str| OnDisk::Text(s.into());
-        let unreadable = || OnDisk::Unreadable("it isn't UTF-8 text".into());
-        assert_eq!(before_save(text("a"), Some("a"), "a + mine", false), BeforeSave::Write, "as we left it");
-        assert_eq!(before_save(text("b"), Some("a"), "b", false), BeforeSave::Write, "already the same");
-        assert_eq!(before_save(text("theirs"), Some("a"), "mine", false), BeforeSave::Changed("theirs".into()));
-        assert_eq!(before_save(text("theirs"), Some("a"), "a", false), BeforeSave::Changed("theirs".into()));
-        assert_eq!(before_save(OnDisk::Missing, Some("a"), "a", false), BeforeSave::Write, "recreate");
-        assert_eq!(before_save(OnDisk::Missing, None, "a", false), BeforeSave::Write);
+        let stamp = |len| Stamp { dev: 1, ino: 2, len, modified: None };
+        let text = |s: &str| (OnDisk::Text(s.into()), Some(stamp(s.len() as u64)));
+        let unreadable = |len| (OnDisk::Unreadable("it isn't UTF-8 text".into()), Some(stamp(len)));
+        let none = &Replace::Nothing;
+        assert_eq!(before_save(text("a"), Some("a"), "a + mine", none), BeforeSave::Write, "as we left it");
+        assert_eq!(before_save(text("b"), Some("a"), "b", none), BeforeSave::Write, "already the same");
+        assert_eq!(before_save(text("theirs"), Some("a"), "mine", none), BeforeSave::Changed("theirs".into()));
+        assert_eq!(before_save(text("theirs"), Some("a"), "a", none), BeforeSave::Changed("theirs".into()));
+        assert_eq!(before_save((OnDisk::Missing, None), Some("a"), "a", none), BeforeSave::Write, "recreate");
+        assert_eq!(before_save((OnDisk::Missing, None), None, "a", none), BeforeSave::Write);
         // Deleted, then something else put there: not ours to overwrite.
-        assert_eq!(before_save(text("new"), None, "mine", false), BeforeSave::Changed("new".into()));
-        assert_eq!(before_save(text(""), None, "mine", false), BeforeSave::Changed("".into()));
-        assert!(matches!(before_save(unreadable(), Some("a"), "a", false), BeforeSave::Unreadable(_)));
-        assert!(matches!(before_save(unreadable(), None, "a", false), BeforeSave::Unreadable(_)));
-        // Chosen: Replace in the save panel, Keep My Version.
-        assert_eq!(before_save(text("theirs"), None, "mine", true), BeforeSave::Write);
-        assert_eq!(before_save(unreadable(), Some("a"), "mine", true), BeforeSave::Write);
+        assert_eq!(before_save(text("new"), None, "mine", none), BeforeSave::Changed("new".into()));
+        assert_eq!(before_save(text(""), None, "mine", none), BeforeSave::Changed("".into()));
+        assert!(matches!(before_save(unreadable(4), Some("a"), "a", none), BeforeSave::Unreadable(..)));
+        assert!(matches!(before_save(unreadable(4), None, "a", none), BeforeSave::Unreadable(..)));
+        // Replace in the save panel: whatever is there.
+        assert_eq!(before_save(text("theirs"), None, "mine", &Replace::Anything), BeforeSave::Write);
+        // Keep My Version: the version that was seen, and no other.
+        let kept = &Replace::Version(stamp(4));
+        assert_eq!(before_save(unreadable(4), Some("a"), "mine", kept), BeforeSave::Write);
+        assert!(matches!(before_save(unreadable(9), Some("a"), "mine", kept), BeforeSave::Unreadable(..)), "rewritten");
+        assert!(matches!(
+            before_save((OnDisk::Unreadable("denied".into()), None), Some("a"), "mine", kept),
+            BeforeSave::Unreadable(..)
+        ));
     }
 
     #[test]
@@ -132,6 +191,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mscribe-disk-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let read = |p: &std::path::Path| read(p).0;
         assert_eq!(read(&dir.join("gone.md")), OnDisk::Missing);
         std::fs::write(dir.join("utf16.md"), [0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap();
         assert!(matches!(read(&dir.join("utf16.md")), OnDisk::Unreadable(_)), "another encoding isn't a deletion");

@@ -103,7 +103,7 @@ enum DiskNotice {
     Deleted,
     /// Still there but can't be read as text (another encoding, too large,
     /// a read error): it can't be compared, so saving waits for a decision.
-    Unreadable(String),
+    Unreadable(String, Option<crate::disk::Stamp>),
 }
 
 pub struct MainWindow {

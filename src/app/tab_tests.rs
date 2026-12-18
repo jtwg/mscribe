@@ -1412,13 +1412,24 @@ fn a_file_that_cant_be_read_back_isnt_saved_over(cx: &mut TestAppContext) {
     doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
     cx.run_until_parked();
     doc.update_in(cx, |d, window, cx| {
-        assert!(matches!(d.disk_notice, Some(super::DiskNotice::Unreadable(_))), "not called deleted");
+        assert!(matches!(d.disk_notice, Some(super::DiskNotice::Unreadable(..))), "not called deleted");
         assert!(d.disk_text.is_some(), "what we last saved is kept");
         d.save_then(window, cx, |_, _, _| panic!("saved"));
     });
     cx.run_until_parked();
     assert!(doc.read_with(cx, |d, _| d.status.as_ref().is_some_and(|s| s.error)), "says why it wasn't saved");
     assert_eq!(std::fs::read(&file).unwrap(), utf16, "their file is untouched");
+    // Keep My Version is for the version that was seen: rewritten again
+    // before saving, it's asked about again.
+    let utf16_again = vec![0xFF, 0xFE, b'#', 0, b' ', 0, b'X', 0, b'Y', 0];
+    doc.update_in(cx, |d, window, cx| d.keep_my_version(window, cx));
+    std::fs::write(&file, &utf16_again).unwrap();
+    doc.update_in(cx, |d, window, cx| d.save_then(window, cx, |_, _, _| panic!("saved")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&file).unwrap(), utf16_again, "the newer version is untouched");
+    std::fs::write(&file, &utf16).unwrap();
+    doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
+    cx.run_until_parked();
     // Choosing to replace it does, even after coming back to the tab
     // (which checks the file again).
     doc.update_in(cx, |d, window, cx| {
@@ -1484,5 +1495,57 @@ fn saving_in_the_background_keeps_later_edits(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fourth\n");
     assert_eq!(ran.get(), 11, "each save's follow-up ran once");
     assert!(doc.read_with(cx, |d, _| !d.dirty && d.disk_notice.is_none()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Security review of background saving: "Save" in the close prompt
+/// closes only if nothing was typed while it saved; otherwise it asks
+/// again, so those edits can't be lost.
+#[gpui_kit::test]
+fn edits_typed_while_saving_are_asked_about_before_closing(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let dir = temp_dir("save-then-close");
+    let file = dir.join("notes.md");
+    std::fs::write(&file, "start\n").unwrap();
+    let (view, cx) = window(cx);
+    let doc = front(&view, cx);
+    let opening = file.clone();
+    doc.update_in(cx, move |d, window, cx| d.open_in_background(opening, window, cx));
+    cx.run_until_parked();
+    type_unsaved(&view, "saved\n", cx);
+    let closed = Rc::new(Cell::new(false));
+    let close = closed.clone();
+    doc.update_in(cx, move |d, window, cx| {
+        d.save_then(window, cx, move |d, _, _| {
+            assert!(!d.dirty, "never closed with unsaved edits");
+            close.set(true);
+        });
+        // Typed while it saves.
+        d.editor.update(cx, |e, cx| e.set_value("saved\nand more\n", window, cx));
+        d.update_dirty(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved\n");
+    assert!(!closed.get(), "not closed");
+    assert!(cx.has_pending_prompt(), "asked about the newer edits");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!closed.get());
+    doc.read_with(cx, |d, cx| {
+        assert!(d.dirty);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "saved\nand more\n");
+    });
+
+    // Closed or replaced while saving: the next document's save isn't
+    // held up by (or queued behind) the old one.
+    doc.update_in(cx, |d, window, cx| {
+        d.save_then(window, cx, |_, _, _| {});
+        assert!(d.saving);
+        d.clear_document(window, cx);
+        assert!(!d.saving, "the old save is let go of");
+    });
+    cx.run_until_parked();
+    doc.read_with(cx, |d, _| assert!(!d.saving && d.file.is_none()));
     std::fs::remove_dir_all(&dir).unwrap();
 }

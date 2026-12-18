@@ -69,12 +69,15 @@ pub(super) struct DocView {
     /// The user chose to replace what's on disk, whatever it is (the save
     /// panel's Replace, Keep My Version on a file that can't be read). Good
     /// for the next save only, and dropped when the file changes again.
-    pub(super) replace_chosen: bool,
+    pub(super) replace_chosen: disk::Replace,
     /// A save is checking and writing the file in the background.
     pub(super) saving: bool,
     /// Saves asked for while one was under way, run when it ends: what
     /// each runs after saving.
-    queued_saves: Vec<AfterSave>,
+    queued_saves: Vec<Option<AfterSave>>,
+    /// Counts saves, so one that ends after the document changed (closed,
+    /// another file opened) is ignored.
+    save_id: u64,
     /// Counts the background reads of the file, so a read started before a
     /// save or another check is never acted on after it.
     disk_check: u64,
@@ -185,9 +188,10 @@ impl DocView {
             discard_chosen: false,
             disk_text: None,
             disk_notice: None,
-            replace_chosen: false,
+            replace_chosen: disk::Replace::Nothing,
             saving: false,
             queued_saves: Vec::new(),
+            save_id: 0,
             disk_check: 0,
             editor,
             preview,
@@ -406,7 +410,7 @@ impl DocView {
                         this.file = None;
                         this.disk_text = None;
                         this.disk_notice = None;
-                        this.replace_chosen = false;
+                        this.forget_save();
                         this.dirty = false;
                         this.status = Some(Status::error(format!(
                             "Couldn't reopen {}: {why}",
@@ -447,7 +451,7 @@ impl DocView {
                 self.dirty = false;
                 self.disk_text = Some(self.editor.read(cx).value().to_string());
                 self.disk_notice = None;
-                self.replace_chosen = false;
+                self.forget_save();
                 self.status = None;
                 self.file = Some(path);
                 // After the file is known: a help page is read-only.
@@ -523,18 +527,27 @@ impl DocView {
     }
 
     /// Act on what `check_disk` read.
-    fn act_on_disk(&mut self, file: &Path, on_disk: OnDisk, window: &mut Window, cx: &mut Context<Self>) {
+    fn act_on_disk(
+        &mut self,
+        file: &Path,
+        (on_disk, stamp): (OnDisk, Option<disk::Stamp>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let on_disk = match on_disk {
             OnDisk::Text(text) => Some(text),
             OnDisk::Missing => None,
             // Not a deletion: keep what we know, and wait for a decision.
             OnDisk::Unreadable(reason) => {
-                // Keep My Version was chosen for it, and it still can't be
-                // read: the choice still holds.
-                if self.replace_chosen {
+                // Keep My Version was chosen for this very version: the
+                // choice still holds. Rewritten since, it's asked again.
+                if matches!(self.replace_chosen, disk::Replace::Version(_))
+                    && self.replace_chosen.covers(stamp.as_ref())
+                {
                     return;
                 }
-                self.disk_notice = Some(DiskNotice::Unreadable(reason));
+                self.replace_chosen = disk::Replace::Nothing;
+                self.disk_notice = Some(DiskNotice::Unreadable(reason, stamp));
                 cx.notify();
                 return;
             }
@@ -543,12 +556,12 @@ impl DocView {
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let action = disk::check(on_disk, self.disk_text.as_deref().unwrap_or(""), &editor);
         if action != DiskAction::Ignore {
-            self.replace_chosen = false;
+            self.replace_chosen = disk::Replace::Nothing;
         }
         match action {
             DiskAction::Ignore => {
                 // Readable again, as we left it.
-                if matches!(self.disk_notice, Some(DiskNotice::Unreadable(_))) {
+                if matches!(self.disk_notice, Some(DiskNotice::Unreadable(..))) {
                     self.disk_notice = None;
                 }
             }
@@ -602,7 +615,10 @@ impl DocView {
     pub(super) fn keep_my_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.disk_notice.take() {
             Some(DiskNotice::Changed(text)) => self.disk_text = Some(text),
-            Some(DiskNotice::Unreadable(_)) => self.replace_chosen = true,
+            // That version only (none to tell it by: this save only).
+            Some(DiskNotice::Unreadable(_, stamp)) => {
+                self.replace_chosen = stamp.map_or(disk::Replace::Anything, disk::Replace::Version)
+            }
             other => self.disk_notice = other,
         }
         self.update_dirty(window, cx);
@@ -622,7 +638,7 @@ impl DocView {
         self.file = None;
         self.disk_text = None;
         self.disk_notice = None;
-        self.replace_chosen = false;
+        self.forget_save();
         self.plain_text = true;
         self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
@@ -658,7 +674,7 @@ impl DocView {
                     .outline()
                     .on_click(cx.listener(|this, _, window, cx| this.keep_my_version(window, cx))),
             ),
-            DiskNotice::Unreadable(reason) => (
+            DiskNotice::Unreadable(reason, _) => (
                 format!(
                     "\u{201c}{name}\u{201d} was changed by another app and can\u{2019}t be read as text \
                      ({reason}). Saving would replace it."
@@ -904,7 +920,17 @@ impl DocView {
     }
 
     pub(super) fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_then(window, cx, |_, _, _| {});
+        self.save_with(None, window, cx);
+    }
+
+    /// A document change (closed, another file opened): a save under way
+    /// is for the old one, so it's let go of, and so is what was chosen.
+    fn forget_save(&mut self) {
+        self.saving = false;
+        self.save_id += 1;
+        self.disk_check += 1;
+        self.queued_saves.clear();
+        self.replace_chosen = disk::Replace::Nothing;
     }
 
     /// The save panel for this untitled document closed with `path`. If a
@@ -912,6 +938,7 @@ impl DocView {
     /// window), it's no longer the document the panel was for: nothing is
     /// saved (security review #6, #8). Each document is its own view, so the
     /// save can't land in another tab's document.
+    #[cfg(test)]
     pub(super) fn finish_save_as(
         &mut self,
         path: PathBuf,
@@ -919,6 +946,10 @@ impl DocView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.finish_save_as_with(path, Some(Box::new(then)), window, cx);
+    }
+
+    fn finish_save_as_with(&mut self, path: PathBuf, then: Option<AfterSave>, window: &mut Window, cx: &mut Context<Self>) {
         if self.file.is_some() {
             self.status = Some(Status::error("Not saved: a file was opened in that tab while the save panel was open"));
             cx.emit(DocEvent::Changed);
@@ -928,8 +959,8 @@ impl DocView {
         self.renamed(&path, cx);
         self.file = Some(path);
         // The save panel asked before replacing a file that's there.
-        self.replace_chosen = true;
-        self.save_then(window, cx, then);
+        self.replace_chosen = disk::Replace::Anything;
+        self.save_with(then, window, cx);
     }
 
     /// Save, asking for a location if the document has never been saved,
@@ -940,6 +971,13 @@ impl DocView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.save_with(Some(Box::new(then)), window, cx);
+    }
+
+    /// Save; then run `then`, if any, once it's saved. If there are unsaved
+    /// edits again by then (typed while it was saving), `then` is asked
+    /// about first, as closing a document with unsaved edits is.
+    fn save_with(&mut self, then: Option<AfterSave>, window: &mut Window, cx: &mut Context<Self>) {
         // Help pages are part of the app: never changed.
         if self.is_help() {
             self.status = Some(Status::info("Help pages can\u{2019}t be changed"));
@@ -964,20 +1002,22 @@ impl DocView {
             // whichever tab is in front when it closes.
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(Ok(Some(path))) = rx.await else { return };
-                this.update_in(cx, |this, window, cx| this.finish_save_as(path, window, cx, then)).ok();
+                this.update_in(cx, |this, window, cx| this.finish_save_as_with(path, then, window, cx)).ok();
             })
             .detach();
             return;
         };
         // One at a time, in order: this one's text may be newer.
         if self.saving {
-            self.queued_saves.push(Box::new(then));
+            self.queued_saves.push(then);
             return;
         }
         let text = self.editor.read(cx).value().to_string();
         let last_known = self.disk_text.clone();
         let chosen = std::mem::take(&mut self.replace_chosen);
         self.saving = true;
+        self.save_id += 1;
+        let id = self.save_id;
         // A check started before this save would read the old file.
         self.disk_check += 1;
         // Checked and written in the background, so a file on a server that
@@ -989,31 +1029,36 @@ impl DocView {
         let job = cx.background_executor().spawn({
             let (path, text) = (path.clone(), text.clone());
             async move {
-                match disk::before_save(disk::read(&path), last_known.as_deref(), &text, chosen) {
+                match disk::before_save(disk::read(&path), last_known.as_deref(), &text, &chosen) {
                     BeforeSave::Write => Ok(crate::fsutil::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())),
                     refused => Err(refused),
                 }
             }
         });
-        let then: AfterSave = Box::new(then);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = job.await;
-            this.update_in(cx, |this, window, cx| this.finish_save(path, text, outcome, then, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.finish_save(id, path, text, outcome, then, window, cx)).ok();
         })
         .detach();
     }
 
     /// A background save is done: `outcome` is the write's result, or why
     /// the check refused it.
+    #[allow(clippy::too_many_arguments)]
     fn finish_save(
         &mut self,
+        id: u64,
         path: PathBuf,
         text: String,
         outcome: Result<Result<(), String>, BeforeSave>,
-        then: AfterSave,
+        then: Option<AfterSave>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The document changed while it was saving: not this one's save.
+        if id != self.save_id {
+            return;
+        }
         self.saving = false;
         self.disk_check += 1;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1028,7 +1073,6 @@ impl DocView {
             Ok(Ok(())) => {
                 self.disk_text = Some(text);
                 self.disk_notice = None;
-                self.replace_chosen = false;
                 self.status = None;
                 // Edits made while it was saving are still unsaved.
                 self.update_dirty(window, cx);
@@ -1054,8 +1098,8 @@ impl DocView {
                     )));
                 }
             }
-            Err(BeforeSave::Unreadable(reason)) => {
-                self.disk_notice = Some(DiskNotice::Unreadable(reason));
+            Err(BeforeSave::Unreadable(reason, stamp)) => {
+                self.disk_notice = Some(DiskNotice::Unreadable(reason, stamp));
                 self.status = Some(Status::error(format!(
                     "Not saved: \u{201c}{name}\u{201d} can\u{2019}t be read to check another app hasn\u{2019}t changed it"
                 )));
@@ -1065,19 +1109,32 @@ impl DocView {
         cx.emit(DocEvent::Changed);
         cx.notify();
         let queued = std::mem::take(&mut self.queued_saves);
-        if saved {
-            then(self, window, cx);
-            // Changes skipped while it was saving.
-            self.check_disk(window, cx);
+        if !saved {
+            // Refused or failed: so are those asked for meanwhile (the
+            // reason is on screen), and what they'd have run doesn't.
+            return;
         }
-        // Saves asked for meanwhile: one more save, then what each runs.
-        // (Refused, they're refused too: the reason is on screen.)
-        if saved && !queued.is_empty() && self.file.as_ref() == Some(&path) {
-            self.save_then(window, cx, move |this, window, cx| {
-                for then in queued {
-                    then(this, window, cx);
-                }
+        // Changes skipped while it was saving.
+        self.check_disk(window, cx);
+        let more = !queued.is_empty() && self.file.as_ref() == Some(&path);
+        let mut then = then;
+        if let Some(now) = then.take_if(|_| !self.dirty || !more) {
+            // Edits typed while it was saving would be lost to a close or
+            // a reload: ask about them first.
+            if self.dirty { self.confirm_discard(window, cx, now) } else { now(self, window, cx) }
+        }
+        // Saves asked for meanwhile: one more save, then what each runs
+        // (this one's too, if it waits for the edits that save writes).
+        if more {
+            let thens: Vec<AfterSave> = then.into_iter().chain(queued.into_iter().flatten()).collect();
+            let then: Option<AfterSave> = (!thens.is_empty()).then(|| {
+                Box::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    for then in thens {
+                        then(this, window, cx);
+                    }
+                }) as AfterSave
             });
+            self.save_with(then, window, cx);
         }
     }
 
