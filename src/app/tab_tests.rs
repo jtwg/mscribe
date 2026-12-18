@@ -1346,3 +1346,46 @@ fn back_returns_to_where_you_were(cx: &mut TestAppContext) {
     assert!((top(&view, cx) - at_heading).abs() < 2.0, "forward to the heading ({})", top(&view, cx));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Saving never writes over changes another app made that mscribe hasn't
+/// caught up with (the watcher can be late or miss them): it shows the
+/// changed bar instead. Keep My Version then saves as asked.
+#[gpui_kit::test]
+fn saving_never_overwrites_another_apps_changes(cx: &mut TestAppContext) {
+    let dir = temp_dir("save-over-theirs");
+    let file = dir.join("notes.md");
+    std::fs::write(&file, "# Notes\n").unwrap();
+    let (view, cx) = window(cx);
+    let doc = front(&view, cx);
+    let opening = file.clone();
+    doc.update_in(cx, move |d, window, cx| d.open_in_background(opening, window, cx));
+    cx.run_until_parked();
+    type_unsaved(&view, "# Notes\nmine\n", cx);
+    // Another app writes; no watcher event reaches mscribe.
+    std::fs::write(&file, "# Notes\ntheirs\n").unwrap();
+    doc.update_in(cx, |d, window, cx| d.save_then(window, cx, |_, _, _| panic!("saved")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Notes\ntheirs\n", "their changes are kept");
+    doc.update_in(cx, |d, window, cx| {
+        assert!(matches!(d.disk_notice, Some(super::DiskNotice::Changed(_))), "the changed bar shows");
+        assert!(d.status.as_ref().is_some_and(|s| s.error), "and says why it wasn't saved");
+        assert!(d.dirty);
+        assert_eq!(d.editor.read(cx).value().as_ref(), "# Notes\nmine\n", "my edits are kept too");
+        // Keep My Version: now the save goes ahead.
+        d.keep_my_version(window, cx);
+        d.save_then(window, cx, |_, _, _| {});
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Notes\nmine\n");
+
+    // With no edits of mine, a save just reloads theirs.
+    std::fs::write(&file, "# Notes\ntheirs again\n").unwrap();
+    doc.update_in(cx, |d, window, cx| d.save_then(window, cx, |_, _, _| panic!("saved")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Notes\ntheirs again\n");
+    doc.read_with(cx, |d, cx| {
+        assert_eq!(d.editor.read(cx).value().as_ref(), "# Notes\ntheirs again\n");
+        assert!(!d.dirty);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

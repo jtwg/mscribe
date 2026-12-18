@@ -23,7 +23,7 @@ use super::{
     DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
     file_language, find, review, scroll_sync,
 };
-use crate::disk::{self, DiskAction};
+use crate::disk::{self, BeforeSave, DiskAction};
 use crate::fonts;
 use crate::library;
 use crate::links::{self, FileRisk, LinkTarget};
@@ -881,6 +881,31 @@ impl DocView {
             return;
         };
         let text = self.editor.read(cx).value();
+        // Never write over another app's changes mscribe hasn't seen: the
+        // watcher can be late or miss them, and the changed bar may be up.
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match disk::before_save(std::fs::read(&path), self.disk_text.as_deref(), &text) {
+            BeforeSave::Write => {}
+            BeforeSave::Changed => {
+                // Reloads if there's nothing to lose; otherwise shows the bar.
+                self.check_disk(window, cx);
+                if matches!(self.disk_notice, Some(DiskNotice::Changed(_))) {
+                    self.status = Some(Status::error(format!(
+                        "Not saved: \u{201c}{name}\u{201d} was changed by another app. Compare, reload or keep your version first."
+                    )));
+                }
+                cx.emit(DocEvent::Changed);
+                cx.notify();
+                return;
+            }
+            BeforeSave::Unreadable(err) => {
+                self.status = Some(Status::error(format!(
+                    "Not saved: couldn\u{2019}t check \u{201c}{name}\u{201d} hasn\u{2019}t been changed by another app ({err})"
+                )));
+                cx.notify();
+                return;
+            }
+        }
         match crate::fsutil::write_atomic(&path, text.as_bytes()) {
             Ok(()) => {
                 self.disk_text = Some(text.to_string());
