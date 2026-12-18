@@ -491,7 +491,11 @@ impl DocView {
             OnDisk::Missing => None,
             // Not a deletion: keep what we know, and wait for a decision.
             OnDisk::Unreadable(reason) => {
-                self.replace_chosen = false;
+                // Keep My Version was chosen for it, and it still can't be
+                // read: the choice still holds.
+                if self.replace_chosen {
+                    return;
+                }
                 self.disk_notice = Some(DiskNotice::Unreadable(reason));
                 cx.notify();
                 return;

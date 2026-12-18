@@ -1416,9 +1416,12 @@ fn a_file_that_cant_be_read_back_isnt_saved_over(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(std::fs::read(&file).unwrap(), utf16, "their file is untouched");
-    // Choosing to replace it does.
+    // Choosing to replace it does, even after coming back to the tab
+    // (which checks the file again).
     doc.update_in(cx, |d, window, cx| {
         d.keep_my_version(window, cx);
+        d.check_disk(window, cx);
+        assert!(d.disk_notice.is_none(), "the choice still holds");
         d.save_then(window, cx, |_, _, _| {});
     });
     cx.run_until_parked();
