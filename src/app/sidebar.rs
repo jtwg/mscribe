@@ -189,6 +189,19 @@ impl MainWindow {
         }
     }
 
+    /// A document in or at `path` is saving: moving it now would leave the
+    /// save's copy at the old name, so it waits.
+    fn refuse_while_saving(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        let saving = self.all_docs().any(|d| {
+            let d = d.read(cx);
+            d.saving && d.file.as_ref().is_some_and(|f| f.starts_with(path))
+        });
+        if saving {
+            self.report(format!("\u{201c}{}\u{201d} is still saving: try again in a moment", Self::name_safe(path)), cx);
+        }
+        saving
+    }
+
     fn report(&mut self, message: String, cx: &mut Context<Self>) {
         self.status = Some(Status::error(message));
         cx.notify();
@@ -297,6 +310,9 @@ impl MainWindow {
             self.report(format!("Can't rename to \u{201c}{new_name}\u{201d}: {why}"), cx);
             return;
         }
+        if self.refuse_while_saving(&from, cx) {
+            return;
+        }
         let Some(dir) = from.parent() else { return };
         let to = dir.join(&new_name);
         // Never replaces an existing file, with no gap between check and rename.
@@ -334,6 +350,9 @@ impl MainWindow {
     /// text files, so it can look emptier than it is. Documents open from
     /// it are cleared first, each asking about unsaved changes.
     pub(super) fn trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_while_saving(&path, cx) {
+            return;
+        }
         if !crate::trashing::can_trash(&path) {
             self.report(
                 format!("macOS doesn\u{2019}t allow moving \u{201c}{}\u{201d} to the Trash", Self::name_safe(&path)),
@@ -492,7 +511,7 @@ impl MainWindow {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(to))) = rx.await else { return };
             this.update_in(cx, |this, window, cx| {
-                if to == file {
+                if to == file || this.refuse_while_saving(&file, cx) {
                     return;
                 }
                 let is_link = std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink());

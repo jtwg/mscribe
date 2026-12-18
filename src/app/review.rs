@@ -19,7 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::DiskNotice;
+use super::{DiskNotice, Save};
 use super::doc::DocView;
 use crate::diff::{self, Line, Row};
 
@@ -128,7 +128,7 @@ impl DocView {
         cx.notify();
         match then {
             Some(then) => self.save_then(window, cx, then),
-            None => self.save_then(window, cx, |_, _, _| {}),
+            None => self.save(&Save, window, cx),
         }
     }
 
