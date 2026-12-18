@@ -1125,7 +1125,8 @@ impl DocView {
         }
         // Saves asked for meanwhile: one more save, then what each runs
         // (this one's too, if it waits for the edits that save writes).
-        if more {
+        // Not if the follow-up went on to another file (Back, a close).
+        if more && !self.loading && self.file.as_ref() == Some(&path) {
             let thens: Vec<AfterSave> = then.into_iter().chain(queued.into_iter().flatten()).collect();
             let then: Option<AfterSave> = (!thens.is_empty()).then(|| {
                 Box::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
