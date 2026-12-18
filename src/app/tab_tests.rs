@@ -121,6 +121,7 @@ fn save_as_saves_the_document_it_was_opened_for(cx: &mut TestAppContext) {
     let target = dir.join("draft.md");
     let target_for_save = target.clone();
     draft.update_in(cx, move |d, window, cx| d.finish_save_as(target_for_save, window, cx, |_, _, _| {}));
+    cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "a new draft");
     assert_eq!(std::fs::read_to_string(&plan).unwrap(), "the plan", "plan.md untouched");
     draft.read_with(cx, |d, _| assert_eq!(d.file.as_ref(), Some(&target)));
@@ -139,6 +140,7 @@ fn save_as_saves_the_document_it_was_opened_for(cx: &mut TestAppContext) {
     blank.update_in(cx, move |d, window, cx| {
         d.finish_save_as(wrong_for_save, window, cx, |_, _, _| panic!("must not save"))
     });
+    cx.run_until_parked();
     assert!(!wrong.exists(), "notes.md isn't written to the path chosen for the untitled document");
     blank.read_with(cx, |d, _| {
         assert_eq!(d.file.as_ref(), Some(&notes), "the tab still shows notes.md");
@@ -1407,20 +1409,24 @@ fn a_file_that_cant_be_read_back_isnt_saved_over(cx: &mut TestAppContext) {
     // Rewritten as UTF-16; the watcher reports it.
     let utf16 = vec![0xFF, 0xFE, b'#', 0, b' ', 0, b'N', 0];
     std::fs::write(&file, &utf16).unwrap();
+    doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
+    cx.run_until_parked();
     doc.update_in(cx, |d, window, cx| {
-        d.check_disk(window, cx);
         assert!(matches!(d.disk_notice, Some(super::DiskNotice::Unreadable(_))), "not called deleted");
         assert!(d.disk_text.is_some(), "what we last saved is kept");
         d.save_then(window, cx, |_, _, _| panic!("saved"));
-        assert!(d.status.as_ref().is_some_and(|s| s.error), "says why it wasn't saved");
     });
     cx.run_until_parked();
+    assert!(doc.read_with(cx, |d, _| d.status.as_ref().is_some_and(|s| s.error)), "says why it wasn't saved");
     assert_eq!(std::fs::read(&file).unwrap(), utf16, "their file is untouched");
     // Choosing to replace it does, even after coming back to the tab
     // (which checks the file again).
     doc.update_in(cx, |d, window, cx| {
         d.keep_my_version(window, cx);
         d.check_disk(window, cx);
+    });
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
         assert!(d.disk_notice.is_none(), "the choice still holds");
         d.save_then(window, cx, |_, _, _| {});
     });
@@ -1431,5 +1437,52 @@ fn a_file_that_cant_be_read_back_isnt_saved_over(cx: &mut TestAppContext) {
     doc.update_in(cx, |d, window, cx| d.save_then(window, cx, |_, _, _| panic!("saved")));
     cx.run_until_parked();
     assert_eq!(std::fs::read(&file).unwrap(), utf16);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Saving checks and writes in the background (a file on a server that
+/// has dropped off can't hang the window). Edits made meanwhile stay
+/// unsaved, aren't taken for another app's, and a second save waits for
+/// the first, then writes them.
+#[gpui_kit::test]
+fn saving_in_the_background_keeps_later_edits(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let dir = temp_dir("save-background");
+    let file = dir.join("notes.md");
+    std::fs::write(&file, "start\n").unwrap();
+    let (view, cx) = window(cx);
+    let doc = front(&view, cx);
+    let opening = file.clone();
+    doc.update_in(cx, move |d, window, cx| d.open_in_background(opening, window, cx));
+    cx.run_until_parked();
+
+    // Typed while the save is under way, and a check reported meanwhile.
+    type_unsaved(&view, "first\n", cx);
+    doc.update_in(cx, |d, window, cx| d.save_then(window, cx, |_, _, _| {}));
+    type_unsaved(&view, "second\n", cx);
+    doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
+    doc.read_with(cx, |d, cx| {
+        assert!(d.disk_notice.is_none(), "our own save isn't another app's change");
+        assert!(d.dirty, "the later edit is still unsaved");
+        assert_eq!(d.editor.read(cx).value().as_ref(), "second\n");
+    });
+
+    // A second save asked for while one is under way runs after it.
+    let ran = Rc::new(Cell::new(0));
+    let (first, second) = (ran.clone(), ran.clone());
+    type_unsaved(&view, "third\n", cx);
+    doc.update_in(cx, move |d, window, cx| {
+        d.save_then(window, cx, move |_, _, _| first.set(first.get() + 1));
+        d.editor.update(cx, |e, cx| e.set_value("fourth\n", window, cx));
+        d.update_dirty(window, cx);
+        d.save_then(window, cx, move |_, _, _| second.set(second.get() + 10));
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fourth\n");
+    assert_eq!(ran.get(), 11, "each save's follow-up ran once");
+    assert!(doc.read_with(cx, |d, _| !d.dirty && d.disk_notice.is_none()));
     std::fs::remove_dir_all(&dir).unwrap();
 }

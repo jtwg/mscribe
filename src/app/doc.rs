@@ -70,6 +70,14 @@ pub(super) struct DocView {
     /// panel's Replace, Keep My Version on a file that can't be read). Good
     /// for the next save only, and dropped when the file changes again.
     pub(super) replace_chosen: bool,
+    /// A save is checking and writing the file in the background.
+    pub(super) saving: bool,
+    /// Saves asked for while one was under way, run when it ends: what
+    /// each runs after saving.
+    queued_saves: Vec<AfterSave>,
+    /// Counts the background reads of the file, so a read started before a
+    /// save or another check is never acted on after it.
+    disk_check: u64,
     pub(super) editor: Entity<EditorState>,
     /// The rendered preview, kept in step with the editor.
     pub(super) preview: Entity<TextViewState>,
@@ -142,6 +150,9 @@ pub(super) struct Shared {
     pub mono_family: SharedString,
 }
 
+/// What to run after a save succeeds.
+type AfterSave = Box<dyn FnOnce(&mut DocView, &mut Window, &mut Context<DocView>)>;
+
 impl DocView {
     /// A new, empty document, in the window's default view.
     pub(super) fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -175,6 +186,9 @@ impl DocView {
             disk_text: None,
             disk_notice: None,
             replace_chosen: false,
+            saving: false,
+            queued_saves: Vec::new(),
+            disk_check: 0,
             editor,
             preview,
             preview_scroll: ScrollHandle::new(),
@@ -480,13 +494,37 @@ impl DocView {
     /// Compare the open file with what's on disk now, and act on any change
     /// another app made (reload, or show the changed or deleted bar). Run
     /// when the watcher reports a change, and when a document comes to the
-    /// front.
+    /// front. The file is read in the background, so one on a server that
+    /// has dropped off can't hang the window (as with opening: security
+    /// review #12). While a save is under way there's nothing to check: it
+    /// checks again when it's done.
     pub(super) fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading {
+        if self.loading || self.saving {
             return;
         }
         let Some(file) = self.file.clone() else { return };
-        let on_disk = match disk::read(&file) {
+        self.disk_check += 1;
+        let check = self.disk_check;
+        let read = cx.background_executor().spawn({
+            let file = file.clone();
+            async move { disk::read(&file) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let on_disk = read.await;
+            this.update_in(cx, |this, window, cx| {
+                // A save, another check or another file since: out of date.
+                if this.disk_check == check && !this.loading && !this.saving && this.file.as_ref() == Some(&file) {
+                    this.act_on_disk(&file, on_disk, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Act on what `check_disk` read.
+    fn act_on_disk(&mut self, file: &Path, on_disk: OnDisk, window: &mut Window, cx: &mut Context<Self>) {
+        let on_disk = match on_disk {
             OnDisk::Text(text) => Some(text),
             OnDisk::Missing => None,
             // Not a deletion: keep what we know, and wait for a decision.
@@ -931,17 +969,79 @@ impl DocView {
             .detach();
             return;
         };
-        let text = self.editor.read(cx).value();
-        // Don't write over another app's changes mscribe hasn't seen: the
-        // watcher can be late or miss them, and the changed bar may be up.
-        // (One made in the moment between this read and the write can
-        // still be lost: closing that would need file locking.)
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // One at a time, in order: this one's text may be newer.
+        if self.saving {
+            self.queued_saves.push(Box::new(then));
+            return;
+        }
+        let text = self.editor.read(cx).value().to_string();
+        let last_known = self.disk_text.clone();
         let chosen = std::mem::take(&mut self.replace_chosen);
-        match disk::before_save(disk::read(&path), self.disk_text.as_deref(), &text, chosen) {
-            BeforeSave::Write => {}
-            BeforeSave::Changed(theirs) => {
-                if self.disk_text.as_deref() == Some(text.as_ref()) {
+        self.saving = true;
+        // A check started before this save would read the old file.
+        self.disk_check += 1;
+        // Checked and written in the background, so a file on a server that
+        // has dropped off can't hang the window. Don't write over another
+        // app's changes mscribe hasn't seen: the watcher can be late or miss
+        // them, and the changed bar may be up. (One made in the moment
+        // between the read and the write can still be lost: closing that
+        // would need file locking.)
+        let job = cx.background_executor().spawn({
+            let (path, text) = (path.clone(), text.clone());
+            async move {
+                match disk::before_save(disk::read(&path), last_known.as_deref(), &text, chosen) {
+                    BeforeSave::Write => Ok(crate::fsutil::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())),
+                    refused => Err(refused),
+                }
+            }
+        });
+        let then: AfterSave = Box::new(then);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = job.await;
+            this.update_in(cx, |this, window, cx| this.finish_save(path, text, outcome, then, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A background save is done: `outcome` is the write's result, or why
+    /// the check refused it.
+    fn finish_save(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        outcome: Result<Result<(), String>, BeforeSave>,
+        then: AfterSave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = false;
+        self.disk_check += 1;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Renamed, closed or another file opened while it was saving: what
+        // was written isn't this document's file any more.
+        if self.loading || self.file.as_ref() != Some(&path) {
+            self.queued_saves.clear();
+            return;
+        }
+        let mut saved = false;
+        match outcome {
+            Ok(Ok(())) => {
+                self.disk_text = Some(text);
+                self.disk_notice = None;
+                self.replace_chosen = false;
+                self.status = None;
+                // Edits made while it was saving are still unsaved.
+                self.update_dirty(window, cx);
+                // Remembered, watched, and maybe new in a sidebar folder.
+                cx.emit(DocEvent::FileChanged);
+                saved = true;
+            }
+            Ok(Err(err)) => {
+                self.status = Some(Status::error(format!("Couldn't save {}: {err}", path.display())));
+            }
+            Err(BeforeSave::Changed(theirs)) => {
+                let editor = self.editor.read(cx).value();
+                if self.disk_text.as_deref() == Some(editor.as_ref()) {
                     // No edits to lose: take theirs.
                     self.apply_disk_text(theirs, window, cx);
                     self.status = Some(Status::info(format!(
@@ -953,36 +1053,31 @@ impl DocView {
                         "Not saved: \u{201c}{name}\u{201d} was changed by another app. Compare, reload or keep your version first."
                     )));
                 }
-                cx.emit(DocEvent::Changed);
-                cx.notify();
-                return;
             }
-            BeforeSave::Unreadable(reason) => {
+            Err(BeforeSave::Unreadable(reason)) => {
                 self.disk_notice = Some(DiskNotice::Unreadable(reason));
                 self.status = Some(Status::error(format!(
                     "Not saved: \u{201c}{name}\u{201d} can\u{2019}t be read to check another app hasn\u{2019}t changed it"
                 )));
-                cx.notify();
-                return;
             }
+            Err(BeforeSave::Write) => unreachable!("a save that may write is written"),
         }
-        match crate::fsutil::write_atomic(&path, text.as_bytes()) {
-            Ok(()) => {
-                self.disk_text = Some(text.to_string());
-                self.disk_notice = None;
-                self.replace_chosen = false;
-                self.dirty = false;
-                self.status = None;
-                // Remembered, watched, and maybe new in a sidebar folder.
-                cx.emit(DocEvent::FileChanged);
-                cx.emit(DocEvent::Changed);
-                cx.notify();
-                then(self, window, cx);
-            }
-            Err(err) => {
-                self.status = Some(Status::error(format!("Couldn't save {}: {err}", path.display())));
-                cx.notify();
-            }
+        cx.emit(DocEvent::Changed);
+        cx.notify();
+        let queued = std::mem::take(&mut self.queued_saves);
+        if saved {
+            then(self, window, cx);
+            // Changes skipped while it was saving.
+            self.check_disk(window, cx);
+        }
+        // Saves asked for meanwhile: one more save, then what each runs.
+        // (Refused, they're refused too: the reason is on screen.)
+        if saved && !queued.is_empty() && self.file.as_ref() == Some(&path) {
+            self.save_then(window, cx, move |this, window, cx| {
+                for then in queued {
+                    then(this, window, cx);
+                }
+            });
         }
     }
 
