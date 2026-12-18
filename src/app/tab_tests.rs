@@ -1389,3 +1389,44 @@ fn saving_never_overwrites_another_apps_changes(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Security review of the save check: a file another app rewrote in
+/// another encoding (or that can't be read for a moment) isn't taken for
+/// a deleted one, so a save can't write over it. Keep My Version can.
+#[gpui_kit::test]
+fn a_file_that_cant_be_read_back_isnt_saved_over(cx: &mut TestAppContext) {
+    let dir = temp_dir("save-over-unreadable");
+    let file = dir.join("notes.md");
+    std::fs::write(&file, "# Notes\n").unwrap();
+    let (view, cx) = window(cx);
+    let doc = front(&view, cx);
+    let opening = file.clone();
+    doc.update_in(cx, move |d, window, cx| d.open_in_background(opening, window, cx));
+    cx.run_until_parked();
+    type_unsaved(&view, "# Notes\nmine\n", cx);
+    // Rewritten as UTF-16; the watcher reports it.
+    let utf16 = vec![0xFF, 0xFE, b'#', 0, b' ', 0, b'N', 0];
+    std::fs::write(&file, &utf16).unwrap();
+    doc.update_in(cx, |d, window, cx| {
+        d.check_disk(window, cx);
+        assert!(matches!(d.disk_notice, Some(super::DiskNotice::Unreadable(_))), "not called deleted");
+        assert!(d.disk_text.is_some(), "what we last saved is kept");
+        d.save_then(window, cx, |_, _, _| panic!("saved"));
+        assert!(d.status.as_ref().is_some_and(|s| s.error), "says why it wasn't saved");
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&file).unwrap(), utf16, "their file is untouched");
+    // Choosing to replace it does.
+    doc.update_in(cx, |d, window, cx| {
+        d.keep_my_version(window, cx);
+        d.save_then(window, cx, |_, _, _| {});
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Notes\nmine\n");
+    // That choice was for one save: rewritten again, it's refused again.
+    std::fs::write(&file, &utf16).unwrap();
+    doc.update_in(cx, |d, window, cx| d.save_then(window, cx, |_, _, _| panic!("saved")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&file).unwrap(), utf16);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

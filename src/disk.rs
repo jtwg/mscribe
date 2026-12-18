@@ -30,32 +30,56 @@ pub fn check(on_disk: Option<String>, last_known: &str, editor: &str) -> DiskAct
     }
 }
 
+/// The open file as it is on disk now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OnDisk {
+    /// Not there (deleted, moved or renamed).
+    Missing,
+    Text(String),
+    /// There, but not readable as text: another encoding, too large, not a
+    /// plain file, or a read error. Holds a short reason.
+    Unreadable(String),
+}
+
+/// Read the open file to compare it, with the limits opening a file has
+/// (size, plain files only), so a huge file, a device or a pipe put in its
+/// place can't hang or exhaust the app. Only a missing file is `Missing`:
+/// any other failure is `Unreadable`, never taken for a deletion.
+pub fn read(path: &std::path::Path) -> OnDisk {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnDisk::Missing,
+        Err(e) => OnDisk::Unreadable(e.to_string()),
+        Ok(_) => match crate::library::read_text(path) {
+            Ok(text) => OnDisk::Text(text),
+            Err(reason) => OnDisk::Unreadable(reason),
+        },
+    }
+}
+
 /// Whether a save may write the file, judged from what's there just before.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BeforeSave {
-    /// Nothing there, mscribe's own last version, or the editor's text.
+    /// Nothing there, mscribe's own last version, the editor's text, or
+    /// the user already chose to replace it.
     Write,
-    /// Another app changed it, and mscribe hasn't caught up yet.
-    Changed,
+    /// Another app's version, which mscribe hasn't caught up with.
+    Changed(String),
     /// It's there but can't be read as text, so it can't be checked.
     Unreadable(String),
 }
 
-/// Check the file before saving over it. `on_disk` is the result of reading
-/// it now; `last_known` is the text mscribe last loaded or saved (`None`
-/// for a document never saved, or whose file was deleted: the save panel,
-/// or the "Save to Recreate" button, has already asked).
-pub fn before_save(on_disk: std::io::Result<Vec<u8>>, last_known: Option<&str>, editor: &str) -> BeforeSave {
-    let bytes = match on_disk {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BeforeSave::Write,
-        Err(e) => return BeforeSave::Unreadable(e.to_string()),
-    };
-    let Some(last_known) = last_known else { return BeforeSave::Write };
-    match String::from_utf8(bytes) {
-        Ok(disk) if disk == last_known || disk == editor => BeforeSave::Write,
-        Ok(_) => BeforeSave::Changed,
-        Err(_) => BeforeSave::Unreadable("it isn't UTF-8 text any more".into()),
+/// Check the file before saving over it. `last_known` is the text mscribe
+/// last loaded or saved (`None` when it has none: a file deleted by another
+/// app, so anything there now is someone else's). `replace_chosen`: the
+/// user already chose to replace what's there (the save panel's Replace,
+/// or Keep My Version on a file that can't be read).
+pub fn before_save(on_disk: OnDisk, last_known: Option<&str>, editor: &str, replace_chosen: bool) -> BeforeSave {
+    match on_disk {
+        OnDisk::Missing => BeforeSave::Write,
+        _ if replace_chosen => BeforeSave::Write,
+        OnDisk::Unreadable(reason) => BeforeSave::Unreadable(reason),
+        OnDisk::Text(disk) if Some(disk.as_str()) == last_known || disk == editor => BeforeSave::Write,
+        OnDisk::Text(disk) => BeforeSave::Changed(disk),
     }
 }
 
@@ -85,19 +109,36 @@ mod tests {
 
     #[test]
     fn before_saving() {
-        use std::io::{Error, ErrorKind};
-        let read = |s: &str| Ok(s.as_bytes().to_vec());
-        assert_eq!(before_save(read("a"), Some("a"), "a + mine"), BeforeSave::Write, "as we left it");
-        assert_eq!(before_save(read("b"), Some("a"), "b"), BeforeSave::Write, "already the same");
-        assert_eq!(before_save(read("theirs"), Some("a"), "a + mine"), BeforeSave::Changed);
-        assert_eq!(before_save(read("theirs"), Some("a"), "a"), BeforeSave::Changed, "even with no edits");
-        assert_eq!(before_save(Err(Error::from(ErrorKind::NotFound)), Some("a"), "a"), BeforeSave::Write);
-        assert_eq!(before_save(read("anything"), None, "new"), BeforeSave::Write, "Save As or recreate asked");
-        assert!(matches!(
-            before_save(Err(Error::from(ErrorKind::PermissionDenied)), Some("a"), "a"),
-            BeforeSave::Unreadable(_)
-        ));
-        assert!(matches!(before_save(Ok(vec![0xE9]), Some("a"), "a"), BeforeSave::Unreadable(_)));
+        let text = |s: &str| OnDisk::Text(s.into());
+        let unreadable = || OnDisk::Unreadable("it isn't UTF-8 text".into());
+        assert_eq!(before_save(text("a"), Some("a"), "a + mine", false), BeforeSave::Write, "as we left it");
+        assert_eq!(before_save(text("b"), Some("a"), "b", false), BeforeSave::Write, "already the same");
+        assert_eq!(before_save(text("theirs"), Some("a"), "mine", false), BeforeSave::Changed("theirs".into()));
+        assert_eq!(before_save(text("theirs"), Some("a"), "a", false), BeforeSave::Changed("theirs".into()));
+        assert_eq!(before_save(OnDisk::Missing, Some("a"), "a", false), BeforeSave::Write, "recreate");
+        assert_eq!(before_save(OnDisk::Missing, None, "a", false), BeforeSave::Write);
+        // Deleted, then something else put there: not ours to overwrite.
+        assert_eq!(before_save(text("new"), None, "mine", false), BeforeSave::Changed("new".into()));
+        assert_eq!(before_save(text(""), None, "mine", false), BeforeSave::Changed("".into()));
+        assert!(matches!(before_save(unreadable(), Some("a"), "a", false), BeforeSave::Unreadable(_)));
+        assert!(matches!(before_save(unreadable(), None, "a", false), BeforeSave::Unreadable(_)));
+        // Chosen: Replace in the save panel, Keep My Version.
+        assert_eq!(before_save(text("theirs"), None, "mine", true), BeforeSave::Write);
+        assert_eq!(before_save(unreadable(), Some("a"), "mine", true), BeforeSave::Write);
+    }
+
+    #[test]
+    fn reading_tells_missing_from_unreadable() {
+        let dir = std::env::temp_dir().join(format!("mscribe-disk-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read(&dir.join("gone.md")), OnDisk::Missing);
+        std::fs::write(dir.join("utf16.md"), [0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap();
+        assert!(matches!(read(&dir.join("utf16.md")), OnDisk::Unreadable(_)), "another encoding isn't a deletion");
+        assert!(matches!(read(&dir), OnDisk::Unreadable(_)), "a folder in its place");
+        std::fs::write(dir.join("ok.md"), "hi").unwrap();
+        assert_eq!(read(&dir.join("ok.md")), OnDisk::Text("hi".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

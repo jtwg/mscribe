@@ -23,7 +23,7 @@ use super::{
     DiskNotice, OpenFile, Save, ShowEdit, ShowRead, ShowSplit, Status, WidthFull, WidthReadable, WidthWide,
     file_language, find, review, scroll_sync,
 };
-use crate::disk::{self, BeforeSave, DiskAction};
+use crate::disk::{self, BeforeSave, DiskAction, OnDisk};
 use crate::fonts;
 use crate::library;
 use crate::links::{self, FileRisk, LinkTarget};
@@ -66,6 +66,10 @@ pub(super) struct DocView {
     pub(super) disk_text: Option<String>,
     /// A change made by another app that needs a decision.
     pub(super) disk_notice: Option<DiskNotice>,
+    /// The user chose to replace what's on disk, whatever it is (the save
+    /// panel's Replace, Keep My Version on a file that can't be read). Good
+    /// for the next save only, and dropped when the file changes again.
+    pub(super) replace_chosen: bool,
     pub(super) editor: Entity<EditorState>,
     /// The rendered preview, kept in step with the editor.
     pub(super) preview: Entity<TextViewState>,
@@ -170,6 +174,7 @@ impl DocView {
             discard_chosen: false,
             disk_text: None,
             disk_notice: None,
+            replace_chosen: false,
             editor,
             preview,
             preview_scroll: ScrollHandle::new(),
@@ -387,6 +392,7 @@ impl DocView {
                         this.file = None;
                         this.disk_text = None;
                         this.disk_notice = None;
+                        this.replace_chosen = false;
                         this.dirty = false;
                         this.status = Some(Status::error(format!(
                             "Couldn't reopen {}: {why}",
@@ -427,6 +433,7 @@ impl DocView {
                 self.dirty = false;
                 self.disk_text = Some(self.editor.read(cx).value().to_string());
                 self.disk_notice = None;
+                self.replace_chosen = false;
                 self.status = None;
                 self.file = Some(path);
                 // After the file is known: a help page is read-only.
@@ -479,11 +486,30 @@ impl DocView {
             return;
         }
         let Some(file) = self.file.clone() else { return };
-        let on_disk = std::fs::read_to_string(&file).ok();
+        let on_disk = match disk::read(&file) {
+            OnDisk::Text(text) => Some(text),
+            OnDisk::Missing => None,
+            // Not a deletion: keep what we know, and wait for a decision.
+            OnDisk::Unreadable(reason) => {
+                self.replace_chosen = false;
+                self.disk_notice = Some(DiskNotice::Unreadable(reason));
+                cx.notify();
+                return;
+            }
+        };
         let editor = self.editor.read(cx).value().to_string();
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match disk::check(on_disk, self.disk_text.as_deref().unwrap_or(""), &editor) {
-            DiskAction::Ignore => {}
+        let action = disk::check(on_disk, self.disk_text.as_deref().unwrap_or(""), &editor);
+        if action != DiskAction::Ignore {
+            self.replace_chosen = false;
+        }
+        match action {
+            DiskAction::Ignore => {
+                // Readable again, as we left it.
+                if matches!(self.disk_notice, Some(DiskNotice::Unreadable(_))) {
+                    self.disk_notice = None;
+                }
+            }
             DiskAction::InSync => {
                 self.disk_text = Some(editor);
                 self.disk_notice = None;
@@ -532,8 +558,10 @@ impl DocView {
 
     /// Keep the editor's version; saving will overwrite the one on disk.
     pub(super) fn keep_my_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(DiskNotice::Changed(text)) = self.disk_notice.take() {
-            self.disk_text = Some(text);
+        match self.disk_notice.take() {
+            Some(DiskNotice::Changed(text)) => self.disk_text = Some(text),
+            Some(DiskNotice::Unreadable(_)) => self.replace_chosen = true,
+            other => self.disk_notice = other,
         }
         self.update_dirty(window, cx);
         cx.notify();
@@ -552,6 +580,7 @@ impl DocView {
         self.file = None;
         self.disk_text = None;
         self.disk_notice = None;
+        self.replace_chosen = false;
         self.plain_text = true;
         self.hide_find(cx);
         self.editor.update(cx, |e, cx| {
@@ -581,6 +610,22 @@ impl DocView {
                     .small()
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| this.reload_from_disk(window, cx))),
+                Button::new("disk-keep")
+                    .label("Keep My Version")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.keep_my_version(window, cx))),
+            ),
+            DiskNotice::Unreadable(reason) => (
+                format!(
+                    "\u{201c}{name}\u{201d} was changed by another app and can\u{2019}t be read as text \
+                     ({reason}). Saving would replace it."
+                ),
+                Button::new("disk-check-again")
+                    .label("Check Again")
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.check_disk(window, cx))),
                 Button::new("disk-keep")
                     .label("Keep My Version")
                     .small()
@@ -840,6 +885,8 @@ impl DocView {
         }
         self.renamed(&path, cx);
         self.file = Some(path);
+        // The save panel asked before replacing a file that's there.
+        self.replace_chosen = true;
         self.save_then(window, cx, then);
     }
 
@@ -881,15 +928,23 @@ impl DocView {
             return;
         };
         let text = self.editor.read(cx).value();
-        // Never write over another app's changes mscribe hasn't seen: the
+        // Don't write over another app's changes mscribe hasn't seen: the
         // watcher can be late or miss them, and the changed bar may be up.
+        // (One made in the moment between this read and the write can
+        // still be lost: closing that would need file locking.)
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match disk::before_save(std::fs::read(&path), self.disk_text.as_deref(), &text) {
+        let chosen = std::mem::take(&mut self.replace_chosen);
+        match disk::before_save(disk::read(&path), self.disk_text.as_deref(), &text, chosen) {
             BeforeSave::Write => {}
-            BeforeSave::Changed => {
-                // Reloads if there's nothing to lose; otherwise shows the bar.
-                self.check_disk(window, cx);
-                if matches!(self.disk_notice, Some(DiskNotice::Changed(_))) {
+            BeforeSave::Changed(theirs) => {
+                if self.disk_text.as_deref() == Some(text.as_ref()) {
+                    // No edits to lose: take theirs.
+                    self.apply_disk_text(theirs, window, cx);
+                    self.status = Some(Status::info(format!(
+                        "Not saved: \u{201c}{name}\u{201d} was changed by another app, so it was reloaded"
+                    )));
+                } else {
+                    self.disk_notice = Some(DiskNotice::Changed(theirs));
                     self.status = Some(Status::error(format!(
                         "Not saved: \u{201c}{name}\u{201d} was changed by another app. Compare, reload or keep your version first."
                     )));
@@ -898,9 +953,10 @@ impl DocView {
                 cx.notify();
                 return;
             }
-            BeforeSave::Unreadable(err) => {
+            BeforeSave::Unreadable(reason) => {
+                self.disk_notice = Some(DiskNotice::Unreadable(reason));
                 self.status = Some(Status::error(format!(
-                    "Not saved: couldn\u{2019}t check \u{201c}{name}\u{201d} hasn\u{2019}t been changed by another app ({err})"
+                    "Not saved: \u{201c}{name}\u{201d} can\u{2019}t be read to check another app hasn\u{2019}t changed it"
                 )));
                 cx.notify();
                 return;
@@ -910,6 +966,7 @@ impl DocView {
             Ok(()) => {
                 self.disk_text = Some(text.to_string());
                 self.disk_notice = None;
+                self.replace_chosen = false;
                 self.dirty = false;
                 self.status = None;
                 // Remembered, watched, and maybe new in a sidebar folder.
