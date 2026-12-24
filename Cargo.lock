@@ -4411,6 +4411,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "mscribe-bookmarks",
+ "mscribe-store",
  "notify-debouncer-mini",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4439,6 +4440,15 @@ version = "0.1.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "mscribe-store"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

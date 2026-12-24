@@ -1,0 +1,15 @@
+[package]
+name = "mscribe-store"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Tips for mscribe through Apple's In-App Purchase (StoreKit), in the Mac App Store version."
+license-file = "../../LICENSE.md"
+publish = false
+
+# Only the Mac App Store version has this crate (mscribe's `tip-jar`
+# feature). StoreKit is a Swift API: swift/Store.swift, built by build.rs.
+[dependencies]
+futures = { version = "0.3.34", default-features = false, features = ["std", "executor"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

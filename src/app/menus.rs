@@ -19,6 +19,7 @@ actions!(
     mscribe,
     [
         About,
+        LeaveTip,
         ShowSettings,
         HideApp,
         HideOthers,
@@ -117,9 +118,10 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
         disabled: layout == Layout::Edit,
     };
     let width = settings.width;
+    // Only where tips can be taken: the Mac App Store version.
+    let tip = crate::tips::ENABLED.then(|| MenuItem::action("Leave a Tip\u{2026}", LeaveTip));
     vec![
-        Menu::new("mscribe").items([
-            MenuItem::action("About mscribe", About),
+        Menu::new("mscribe").items([MenuItem::action("About mscribe", About)].into_iter().chain(tip).chain([
             MenuItem::separator(),
             MenuItem::action("Settings…", ShowSettings),
             MenuItem::separator(),
@@ -130,7 +132,7 @@ pub fn build_menus(settings: &Settings) -> Vec<Menu> {
             MenuItem::action("Show All", ShowAllApps),
             MenuItem::separator(),
             MenuItem::action("Quit mscribe", Quit),
-        ]),
+        ])),
         Menu::new("File").items([
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("New Window", NewWindow),
@@ -284,6 +286,7 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &About, cx| {
         crate::about_window::AboutWindow::open(cx);
     });
+    cx.on_action(|_: &LeaveTip, cx| crate::tip_window::TipWindow::open(cx));
     cx.on_action(|_: &Minimize, cx| with_front_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_front_window(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| with_front_window(cx, |window, _| window.toggle_fullscreen()));
