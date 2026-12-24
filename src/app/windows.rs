@@ -360,6 +360,7 @@ impl MainWindow {
                 self.stop_files_search();
             }
             self.folders = folders;
+            self.forget_unlisted_file();
             self.settings = new.clone();
             for ix in 0..self.folders.len() {
                 if self.folders[ix].tree.is_none() {

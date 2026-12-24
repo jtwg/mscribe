@@ -755,9 +755,6 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// The tab bar of group `g`, with the view controls of its active
-    /// document on the right. A lone document has its tab too, so the bar
-    /// doesn't change shape as tabs come and go.
     /// A tab's right-click menu. What doesn't apply to its document (a
     /// path, for one never saved; the sidebar, for one outside its folders)
     /// stays listed but disabled.
@@ -780,7 +777,16 @@ impl MainWindow {
                 }
             })
         };
-        menu.item(item("Close Tab", Box::new(move |this, window, cx| this.close_tab(g, ix, window, cx))))
+        // The tabs may change while the menu is open: each looks its tab up
+        // when chosen.
+        menu.item(item(
+            "Close Tab",
+            Box::new(move |this, window, cx| {
+                if let Some((g, ix)) = this.position_of(doc_id) {
+                    this.close_tab(g, ix, window, cx);
+                }
+            }),
+        ))
             .item(item(
                 "Close Other Tabs",
                 Box::new(move |this, window, cx| this.close_other_tabs(doc_id, window, cx)),
@@ -789,8 +795,10 @@ impl MainWindow {
             .item(item(
                 "Move Tab to New Window",
                 Box::new(move |this, window, cx| {
-                    this.activate(g, ix, window, cx);
-                    this.move_tab_to_new_window(&MoveTabToNewWindow, window, cx);
+                    if let Some((g, ix)) = this.position_of(doc_id) {
+                        this.activate(g, ix, window, cx);
+                        this.move_tab_to_new_window(&MoveTabToNewWindow, window, cx);
+                    }
                 }),
             ))
             .separator()
@@ -830,6 +838,9 @@ impl MainWindow {
         self.show_in_sidebar(file, cx);
     }
 
+    /// The tab bar of group `g`, with the view controls of its active
+    /// document on the right. A lone document has its tab too, so the bar
+    /// doesn't change shape as tabs come and go.
     pub(super) fn render_tab_bar(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (bar_bg, active_bg, border, muted, hover) =

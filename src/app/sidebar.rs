@@ -264,6 +264,15 @@ impl MainWindow {
             Some(Status::info(format!("\u{201c}{}\u{201d} isn\u{2019}t listed in the sidebar{why}", Self::name_safe(&path))));
     }
 
+    /// Folders were removed from the sidebar: Show in Sidebar's file goes
+    /// too if none left holds it, so adding its folder again later doesn't
+    /// scroll there.
+    pub(super) fn forget_unlisted_file(&mut self) {
+        if self.show_in_tree.as_ref().is_some_and(|p| !self.in_sidebar_folder(p)) {
+            self.show_in_tree = None;
+        }
+    }
+
     /// What Copy Path and Copy Relative Path copy for `path`, `None` where
     /// they don't apply: the relative one outside the sidebar's folders,
     /// and both for a name with control characters (a newline, say), which

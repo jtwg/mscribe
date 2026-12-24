@@ -344,6 +344,7 @@ impl MainWindow {
                 }
                 this.stop_files_search();
                 this.folders.retain(|f| f.path != keep);
+                this.forget_unlisted_file();
                 this.settings.folders.retain(|p| *p != keep);
                 // mscribe loses access to it too (security review #17).
                 crate::access::forget(&keep, cx);

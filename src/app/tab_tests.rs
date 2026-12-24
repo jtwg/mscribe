@@ -1594,6 +1594,15 @@ fn show_in_sidebar_opens_folders_and_scrolls(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let status = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
     assert!(status.contains("hidden files"), "{status}");
+
+    // The folder is removed before it's been read: the request goes too.
+    view.update_in(cx, |this, window, cx| {
+        this.show_in_sidebar(file, cx);
+        assert!(this.show_in_tree.is_some());
+        this.remove_folder(&dir, window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| assert!(this.folders.is_empty() && this.show_in_tree.is_none()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
