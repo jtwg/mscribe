@@ -50,8 +50,15 @@ fn message(outcome: Outcome) -> Option<SharedString> {
     }
 }
 
+/// The window's size with just the tips in it; it grows to fit a message.
+const WIDTH: f32 = 360.;
+const HEIGHT: f32 = 290.;
+/// The tallest it grows; past that, it scrolls.
+const MAX_HEIGHT: f32 = 560.;
+
 pub struct TipWindow {
     offer: Offer,
+    scroll: ScrollHandle,
 }
 
 impl TipWindow {
@@ -63,7 +70,7 @@ impl TipWindow {
             return;
         }
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(360.), px(390.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Leave a Tip".into()), ..Default::default() }),
             is_resizable: false,
             is_minimizable: false,
@@ -86,7 +93,7 @@ impl TipWindow {
             }
         })
         .detach();
-        let mut this = Self { offer: Offer::Loading };
+        let mut this = Self { offer: Offer::Loading, scroll: ScrollHandle::new() };
         this.load(cx);
         this
     }
@@ -112,6 +119,17 @@ impl TipWindow {
         cx.notify();
     }
 
+    /// Grow the window by whatever didn't fit when it was last drawn. It
+    /// doesn't shrink again, so the buttons and window stay put.
+    fn grow_to_fit(&mut self, window: &mut Window) {
+        let hidden = self.scroll.max_offset().y;
+        let size = window.viewport_size();
+        let height = (size.height + hidden).min(px(MAX_HEIGHT));
+        if hidden > px(0.5) && height > size.height {
+            window.resize(gpui_kit::size(size.width, height));
+        }
+    }
+
     /// Leave the tip `id`. One at a time.
     fn leave(&mut self, id: String, cx: &mut Context<Self>) {
         let payment = cx.default_global::<Payment>();
@@ -130,7 +148,9 @@ impl TipWindow {
 }
 
 impl Render for TipWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Once this has been laid out.
+        cx.on_next_frame(window, |this, window, _| this.grow_to_fit(window));
         let muted = cx.theme().muted_foreground;
         let Payment { paying, message } = cx.global::<Payment>();
         let (paying, message) = (*paying, message.clone());
@@ -160,8 +180,8 @@ impl Render for TipWindow {
         v_flex()
             .id("tips")
             .size_full()
-            // For a message from the App Store too long for the window.
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p_6()
             .gap_4()
             .items_center()
@@ -224,6 +244,28 @@ mod tests {
                 assert!(!payment.paying);
                 assert!(payment.message.as_ref().unwrap().contains(said), "{:?}", payment.message);
             });
+        }
+    }
+
+    /// The window grows for a message that doesn't fit, up to a limit.
+    #[cfg(not(feature = "tip-jar"))]
+    #[gpui_kit::test]
+    fn the_window_grows_for_a_message(cx: &mut gpui_kit::TestAppContext) {
+        use super::{HEIGHT, MAX_HEIGHT, Payment, TipWindow, WIDTH};
+        use gpui_kit::{px, size};
+        cx.update(gpui_kit::init);
+        let (_view, cx) = cx.add_window_view(|_, cx| TipWindow::new(cx));
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        cx.run_until_parked();
+        let long = |words: usize| Some("word ".repeat(words).into());
+        for (message, tallest) in [(long(60), false), (long(2000), true)] {
+            cx.update(|_, cx| cx.set_global(Payment { paying: false, message }));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            let height = cx.update(|window, _| window.bounds().size.height);
+            assert!(height > px(HEIGHT), "{height:?}");
+            assert_eq!(height == px(MAX_HEIGHT), tallest, "{height:?}");
+            cx.simulate_resize(size(px(WIDTH), height));
         }
     }
 }
