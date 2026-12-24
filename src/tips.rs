@@ -5,8 +5,7 @@
 /// The tips in App Store Connect, smallest first. Never change one: Apple
 /// doesn't let a product ID be edited or used again.
 #[cfg(any(feature = "tip-jar", debug_assertions))]
-const TIPS: [&str; 3] =
-    ["dev.mscribe.mscribe.tip.small", "dev.mscribe.mscribe.tip.medium", "dev.mscribe.mscribe.tip.large"];
+const TIPS: [&str; 3] = ["mscribe_small", "mscribe_medium", "mscribe_large"];
 
 /// Whether this build can take tips: Leave a Tip… is in the menu.
 pub const ENABLED: bool = cfg!(any(feature = "tip-jar", debug_assertions));
@@ -62,10 +61,10 @@ mod sample {
 
     /// Each sample tip goes a different way.
     pub async fn buy(id: String) -> Outcome {
-        match id.rsplit('.').next() {
-            Some("small") => Outcome::Thanks,
-            Some("medium") => Outcome::Cancelled,
-            Some("large") => Outcome::Pending,
+        match id.as_str() {
+            "mscribe_small" => Outcome::Thanks,
+            "mscribe_medium" => Outcome::Cancelled,
+            "mscribe_large" => Outcome::Pending,
             _ => Outcome::Failed("there's no such tip".into()),
         }
     }
