@@ -1549,3 +1549,78 @@ fn edits_typed_while_saving_are_asked_about_before_closing(cx: &mut TestAppConte
     doc.read_with(cx, |d, _| assert!(!d.saving && d.file.is_none()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A tab's Show in Sidebar brings the tab to the front, shows the sidebar's
+/// folder tree, opens the folders the file is in and scrolls to its row.
+#[gpui_kit::test]
+fn show_in_sidebar_opens_folders_and_scrolls(cx: &mut TestAppContext) {
+    let dir = temp_dir("show-in-sidebar");
+    let deep = dir.join("z-notes/2026");
+    std::fs::create_dir_all(&deep).unwrap();
+    for n in 0..80 {
+        std::fs::write(dir.join(format!("filler-{n:02}.md")), "x").unwrap();
+        std::fs::write(deep.join(format!("day-{n:02}.md")), "x").unwrap();
+    }
+    let (file, hidden) = (deep.join("day-70.md"), dir.join(".secret.md"));
+    std::fs::write(&hidden, "x").unwrap();
+    let (view, cx) = window(cx);
+    let (root, open, open_hidden) = (dir.clone(), file.clone(), hidden.clone());
+    view.update_in(cx, move |this, window, cx| {
+        this.add_folder_paths(vec![root], cx);
+        this.open_path(open, window, cx);
+        this.open_in_new_tab(open_hidden, window, cx);
+        this.settings.sidebar_visible = false;
+        this.files_search.active = true;
+    });
+    cx.run_until_parked();
+    let ids = view.read_with(cx, |this, _| this.all_docs().map(|d| d.entity_id()).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 2);
+
+    let shown = file.clone();
+    view.update_in(cx, |this, window, cx| this.show_tab_in_sidebar(ids[0], shown, window, cx));
+    cx.run_until_parked();
+    assert_eq!(front(&view, cx).entity_id(), ids[0], "its tab is in front, so its row is highlighted");
+    view.read_with(cx, |this, _| {
+        assert!(this.settings.sidebar_visible && !this.files_search.active);
+        assert!(this.expanded.contains(&deep) && this.expanded.contains(deep.parent().unwrap()));
+        assert!(this.show_in_tree.is_none(), "found");
+        assert!(this.status.is_none());
+        let scrolled = this.tree_scroll.offset().y;
+        assert!(scrolled < gpui_kit::px(0.), "scrolled down to it: {scrolled:?}");
+    });
+
+    // Hidden files off: there's no row, and it says so.
+    view.update_in(cx, |this, window, cx| this.show_tab_in_sidebar(ids[1], hidden, window, cx));
+    cx.run_until_parked();
+    let status = view.read_with(cx, |this, _| this.status.clone().unwrap().text.to_string());
+    assert!(status.contains("hidden files"), "{status}");
+
+    // The folder is removed before it's been read: the request goes too.
+    view.update_in(cx, |this, window, cx| {
+        this.show_in_sidebar(file, cx);
+        assert!(this.show_in_tree.is_some());
+        this.remove_folder(&dir, window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| assert!(this.folders.is_empty() && this.show_in_tree.is_none()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the tab and sidebar menus copy.
+#[gpui_kit::test]
+fn paths_to_copy(cx: &mut TestAppContext) {
+    let dir = temp_dir("paths-to-copy");
+    let (view, cx) = window(cx);
+    let root = dir.clone();
+    view.update_in(cx, move |this, _, cx| this.add_folder_paths(vec![root], cx));
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| {
+        let inside = dir.join("a/b.md");
+        assert_eq!(this.paths_to_copy(&inside), (Some(inside.display().to_string()), Some("a/b.md".into())));
+        let outside = std::path::Path::new("/elsewhere/c.md");
+        assert_eq!(this.paths_to_copy(outside), (Some("/elsewhere/c.md".into()), None));
+        assert_eq!(this.paths_to_copy(&dir), (Some(dir.display().to_string()), None), "the folder itself");
+        assert_eq!(this.paths_to_copy(&dir.join("a\nrm -rf x.md")), (None, None), "control characters");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}

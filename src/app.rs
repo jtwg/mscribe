@@ -119,6 +119,10 @@ pub struct MainWindow {
     focus_handle: FocusHandle,
     /// Find in Files, the sidebar's Search mode.
     files_search: files_panel::FilesSearch,
+    /// The sidebar's folder tree, how far it's scrolled.
+    tree_scroll: ScrollHandle,
+    /// Show in Sidebar's file, until the folders it's in have been read.
+    show_in_tree: Option<PathBuf>,
     /// A sidebar row being renamed in place.
     rename: Option<sidebar::Rename>,
     /// This window's own handle, for menus built outside a render.
@@ -188,6 +192,8 @@ impl MainWindow {
             groups: Vec::new(),
             focused_group: 0,
             trashed: Vec::new(),
+            tree_scroll: ScrollHandle::new(),
+            show_in_tree: None,
         };
         this.apply_theme(window, cx);
         let first = this.new_doc(window, cx);
@@ -338,6 +344,7 @@ impl MainWindow {
                 }
                 this.stop_files_search();
                 this.folders.retain(|f| f.path != keep);
+                this.forget_unlisted_file();
                 this.settings.folders.retain(|p| *p != keep);
                 // mscribe loses access to it too (security review #17).
                 crate::access::forget(&keep, cx);
@@ -375,6 +382,7 @@ impl MainWindow {
                 if let Some(folder) = this.folders.iter_mut().find(|f| f.path == path) {
                     folder.tree = Some(tree);
                     folder.missing = missing;
+                    this.scroll_to_shown_file(&path);
                     cx.notify();
                 }
             })

@@ -29,13 +29,14 @@ Right-click a file or folder in the sidebar for:
 
 - **New File** and **New Folder**, inside it.
 - **Rename…** and **Duplicate**.
-- **Copy Path**.
+- **Copy Path**, or **Copy Relative Path** (from the folder in the sidebar).
 - **Open to the Side** (beside the document you're reading) or **Open in New Window**.
 - **Show in Finder**.
 - **Move to Trash**.
 
 The **File** menu does the same for the open document: **Duplicate**, **Rename…**,
-**Move To…** and **Show in Finder**.
+**Move To…** and **Show in Finder**. Right-click a tab to copy its path or to find its
+file in Finder or the sidebar.
 
 ## Moving files to the Trash
 

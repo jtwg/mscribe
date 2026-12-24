@@ -216,6 +216,79 @@ impl MainWindow {
             .max_by_key(|r| r.as_os_str().len())
     }
 
+    /// Open every sidebar folder `path` is in.
+    fn expand_to(&mut self, path: &Path) {
+        let mut dir = path.parent().map(Path::to_path_buf);
+        while let Some(d) = dir.filter(|d| self.root_of(d).is_some()) {
+            dir = d.parent().map(Path::to_path_buf);
+            self.expanded.insert(d);
+        }
+    }
+
+    /// Whether `path` is inside one of the sidebar's folders.
+    pub(super) fn in_sidebar_folder(&self, path: &Path) -> bool {
+        self.root_of(path).is_some()
+    }
+
+    /// Show in Sidebar: show the folder tree, open the folders `path` is in
+    /// and scroll to its row.
+    pub(super) fn show_in_sidebar(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.in_sidebar_folder(&path) {
+            return;
+        }
+        self.expand_to(&path);
+        self.show_folder_tree(cx);
+        self.settings.sidebar_visible = true;
+        self.save_settings(cx);
+        self.refresh_menus(cx);
+        // Scrolled to once the folders just opened have been read.
+        self.show_in_tree = Some(path.clone());
+        self.rescan_containing(&path, cx);
+        cx.notify();
+    }
+
+    /// The sidebar folder `root` has been read: scroll to Show in Sidebar's
+    /// file if it's in there, or say why it has no row.
+    pub(super) fn scroll_to_shown_file(&mut self, root: &Path) {
+        let Some(path) = self.show_in_tree.take_if(|p| p.starts_with(root)) else { return };
+        if let Some(ix) = self.rows().iter().position(|r| r.note.is_none() && r.path == path) {
+            self.tree_scroll.scroll_to_item(ix);
+            return;
+        }
+        let hidden = !self.settings.show_hidden_files
+            && path
+                .strip_prefix(root)
+                .is_ok_and(|p| p.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')));
+        let why = if hidden { ": hidden files aren\u{2019}t shown (View \u{203a} Show Hidden Files)" } else { "" };
+        self.status =
+            Some(Status::info(format!("\u{201c}{}\u{201d} isn\u{2019}t listed in the sidebar{why}", Self::name_safe(&path))));
+    }
+
+    /// Folders were removed from the sidebar: Show in Sidebar's file goes
+    /// too if none left holds it, so adding its folder again later doesn't
+    /// scroll there.
+    pub(super) fn forget_unlisted_file(&mut self) {
+        if self.show_in_tree.as_ref().is_some_and(|p| !self.in_sidebar_folder(p)) {
+            self.show_in_tree = None;
+        }
+    }
+
+    /// What Copy Path and Copy Relative Path copy for `path`, `None` where
+    /// they don't apply: the relative one outside the sidebar's folders,
+    /// and both for a name with control characters (a newline, say), which
+    /// could run a command when pasted into some shells (review finding).
+    pub(super) fn paths_to_copy(&self, path: &Path) -> (Option<String>, Option<String>) {
+        if path.to_string_lossy().chars().any(char::is_control) {
+            return (None, None);
+        }
+        let relative = self
+            .root_of(path)
+            .and_then(|r| path.strip_prefix(r).ok())
+            .filter(|r| !r.as_os_str().is_empty())
+            .map(|r| r.display().to_string());
+        (Some(path.display().to_string()), relative)
+    }
+
     fn new_file(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // No extension: it's whatever it's named (the whole name is
         // selected, so typing main.c gives main.c).
@@ -485,11 +558,7 @@ impl MainWindow {
         let Some(file) = self.doc().read(cx).file.clone() else { return };
         if self.root_of(&file).is_some() {
             // Make sure its row is visible.
-            let mut dir = file.parent().map(Path::to_path_buf);
-            while let Some(d) = dir {
-                self.expanded.insert(d.clone());
-                dir = d.parent().map(Path::to_path_buf).filter(|p| self.root_of(p).is_some());
-            }
+            self.expand_to(&file);
             // The folders just opened are read, so the row appears.
             self.rescan_containing(&file, cx);
             self.settings.sidebar_visible = true;
@@ -561,9 +630,7 @@ impl MainWindow {
         // New items go inside a folder, or next to a file.
         let dir = if is_folder { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // Review finding: a name with control characters (a newline, say)
-        // could run a command when pasted into some shells.
-        let copyable = !path.to_string_lossy().chars().any(char::is_control);
+        let (full, relative) = self.paths_to_copy(&path);
 
         // A file: where to open it.
         let menu = if is_folder {
@@ -590,21 +657,17 @@ impl MainWindow {
                 let dir = dir.clone();
                 Box::new(move |this, window, cx| this.new_folder(dir.clone(), window, cx))
             }));
-        if copyable {
-            menu = menu.separator().item(item("Copy Path", {
-                let p = path.display().to_string();
-                Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(p.clone())))
-            }));
-            if !target.is_root {
-                let relative =
-                    self.root_of(&path).and_then(|r| path.strip_prefix(r).ok()).map(|r| r.display().to_string());
-                if let Some(relative) = relative {
-                    menu = menu.item(item(
-                        "Copy Relative Path",
-                        Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(relative.clone()))),
-                    ));
-                }
-            }
+        if let Some(full) = full {
+            menu = menu.separator().item(item(
+                "Copy Path",
+                Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))),
+            ));
+        }
+        if let Some(relative) = relative.filter(|_| !target.is_root) {
+            menu = menu.item(item(
+                "Copy Relative Path",
+                Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(relative.clone()))),
+            ));
         }
         menu = menu.separator();
         if !is_folder {
@@ -848,6 +911,7 @@ impl MainWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.tree_scroll)
                     .px_2()
                     .pb_2()
                     .children(rows)
