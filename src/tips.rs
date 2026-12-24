@@ -40,9 +40,9 @@ mod sample {
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub enum Outcome {
         Thanks,
+        #[allow(dead_code)]
         Cancelled,
         Pending,
-        #[allow(dead_code)]
         Unconfirmed,
         Failed(String),
     }
@@ -61,11 +61,12 @@ mod sample {
         Ok(tips.map(|(id, (name, price))| Tip { id: id.to_string(), name: name.into(), price: price.into() }).collect())
     }
 
-    /// Each sample tip goes a different way.
+    /// Each sample tip goes a different way; the middle one has the longest
+    /// message.
     pub async fn buy(id: String) -> Outcome {
         match id.as_str() {
             "mscribe_small" => Outcome::Thanks,
-            "mscribe_medium" => Outcome::Cancelled,
+            "mscribe_medium" => Outcome::Unconfirmed,
             "mscribe_large" => Outcome::Pending,
             _ => Outcome::Failed("there's no such tip".into()),
         }

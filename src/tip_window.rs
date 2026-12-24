@@ -63,7 +63,7 @@ impl TipWindow {
             return;
         }
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(360.), px(330.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(360.), px(390.)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Leave a Tip".into()), ..Default::default() }),
             is_resizable: false,
             is_minimizable: false,
@@ -158,7 +158,10 @@ impl Render for TipWindow {
                 .into_any_element(),
         };
         v_flex()
+            .id("tips")
             .size_full()
+            // For a message from the App Store too long for the window.
+            .overflow_y_scroll()
             .p_6()
             .gap_4()
             .items_center()
@@ -182,6 +185,7 @@ mod tests {
         let failed = |why: &str| message(Outcome::Failed(why.into())).unwrap().to_string();
         assert_eq!(failed("Unable to connect."), "Your tip didn\u{2019}t go through: Unable to connect.");
         assert_eq!(failed("offline"), "Your tip didn\u{2019}t go through: offline.");
+        assert_eq!(message(Outcome::Cancelled), None, "cancelling says nothing");
         // It may be paid: never "didn't go through".
         let unconfirmed = message(Outcome::Unconfirmed).unwrap();
         assert!(unconfirmed.contains("took your tip") && unconfirmed.contains("before trying again"));
@@ -202,7 +206,7 @@ mod tests {
             _ => panic!("no tips"),
         });
         assert_eq!(ids.len(), 3);
-        for (id, said) in [(&ids[0], Some("Thank you! Your tip helps")), (&ids[1], None), (&ids[2], Some("waiting"))] {
+        for (id, said) in [(&ids[0], "Thank you! Your tip helps"), (&ids[1], "took your tip"), (&ids[2], "waiting")] {
             view.update(cx, |this, cx| {
                 this.leave(id.clone(), cx);
                 assert!(cx.global::<Payment>().paying);
@@ -218,10 +222,7 @@ mod tests {
             cx.update(|_, cx| {
                 let payment = cx.global::<Payment>();
                 assert!(!payment.paying);
-                match said {
-                    Some(said) => assert!(payment.message.as_ref().unwrap().contains(said), "{:?}", payment.message),
-                    None => assert_eq!(payment.message, None, "cancelling says nothing"),
-                }
+                assert!(payment.message.as_ref().unwrap().contains(said), "{:?}", payment.message);
             });
         }
     }
