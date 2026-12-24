@@ -122,7 +122,9 @@ impl Render for TipWindow {
                 .children(tips.iter().map(|tip| {
                     let id = tip.id.clone();
                     Button::new(SharedString::from(tip.id.clone()))
-                        .label(format!("{}  \u{b7}  {}", tip.name, tip.price))
+                        .label(tip.price.clone())
+                        // The name is for VoiceOver.
+                        .accessibility_label(format!("{}, {}", tip.name, tip.price))
                         .w_full()
                         .disabled(self.paying)
                         .on_click(cx.listener(move |this, _, _, cx| this.leave(id.clone(), cx)))
