@@ -91,6 +91,10 @@ BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
 
 # ---- Sign ------------------------------------------------------------------
 cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+# A profile downloaded in a browser is marked as quarantined, which the App
+# Store refuses anywhere in the app (error 91109). Some marks are macOS's own
+# and can't be removed; the package is checked for this one below.
+xattr -cr "$APP" 2>/dev/null || true
 # The App Store entitlements, plus the App ID and team the profile names.
 ENT="$WORK/mscribe.entitlements"
 cp assets/macos/mscribe.entitlements "$ENT"
@@ -114,6 +118,12 @@ PKG="$OUT/mscribe-$VERSION-$BUILD.pkg"
 say "Packaging $PKG"
 productbuild --component "$APP" /Applications --sign "$PKG_SIGNER" "$PKG" >/dev/null
 pkgutil --check-signature "$PKG" | sed -n '1,4p'
+pkgutil --expand-full "$PKG" "$WORK/package"
+MARKS=$(xattr -r "$WORK/package")
+if grep -q 'com\.apple\.quarantine' <<< "$MARKS"; then
+    rm -f "$PKG"
+    fail "The package has quarantined files, which the App Store refuses."
+fi
 
 say "Done: $PKG"
 echo "    Check it, then upload it with Apple's Transporter app (free on the Mac App Store)."
