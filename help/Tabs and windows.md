@@ -19,6 +19,10 @@ Each window can hold several documents in tabs.
   work too. In the editor, they outdent and indent.
 - **Move a tab:** drag it along the tab bar, or to the other side of a split window.
   **Window → Move Tab to New Window** gives it a window of its own.
+- **Find a tab's file:** right-click the tab. **Show in Sidebar** opens the folders it's
+  in and scrolls to it, and **Show in Finder** shows it there. **Copy Path** and **Copy
+  Relative Path** copy where it is. Show in Sidebar and Copy Relative Path need the file
+  to be in one of the sidebar's folders.
 - **Close a tab:** ⌘W, or its **×**. A dot in place of the × means unsaved changes, and
   mscribe asks before closing.
 

@@ -758,6 +758,78 @@ impl MainWindow {
     /// The tab bar of group `g`, with the view controls of its active
     /// document on the right. A lone document has its tab too, so the bar
     /// doesn't change shape as tabs come and go.
+    /// A tab's right-click menu. What doesn't apply to its document (a
+    /// path, for one never saved; the sidebar, for one outside its folders)
+    /// stays listed but disabled.
+    fn tab_menu(&self, doc_id: EntityId, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some((g, ix)) = self.position_of(doc_id) else { return menu };
+        let file = self.groups[g].tabs[ix].read(cx).file.clone();
+        let (full, relative) = file.as_deref().map(|f| self.paths_to_copy(f)).unwrap_or_default();
+        let listed = file.clone().filter(|f| self.in_sidebar_folder(f));
+        let view = self.weak_self.clone();
+        let item = |label: &'static str, f: Box<dyn Fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>| {
+            let view = view.clone();
+            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| f(this, window, cx)).ok();
+            })
+        };
+        let copy = |label: &'static str, text: Option<String>| {
+            PopupMenuItem::new(label).disabled(text.is_none()).on_click(move |_, _, cx| {
+                if let Some(text) = &text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }
+            })
+        };
+        menu.item(item("Close Tab", Box::new(move |this, window, cx| this.close_tab(g, ix, window, cx))))
+            .item(item(
+                "Close Other Tabs",
+                Box::new(move |this, window, cx| this.close_other_tabs(doc_id, window, cx)),
+            ))
+            .separator()
+            .item(item(
+                "Move Tab to New Window",
+                Box::new(move |this, window, cx| {
+                    this.activate(g, ix, window, cx);
+                    this.move_tab_to_new_window(&MoveTabToNewWindow, window, cx);
+                }),
+            ))
+            .separator()
+            .item(copy("Copy Path", full))
+            .item(copy("Copy Relative Path", relative))
+            .separator()
+            .item(PopupMenuItem::new("Show in Finder").disabled(file.is_none()).on_click(move |_, _, cx| {
+                if let Some(file) = &file {
+                    cx.reveal_path(file);
+                }
+            }))
+            .item(
+                item("Show in Sidebar", {
+                    let listed = listed.clone();
+                    Box::new(move |this, window, cx| {
+                        if let Some(file) = &listed {
+                            this.show_tab_in_sidebar(doc_id, file.clone(), window, cx);
+                        }
+                    })
+                })
+                .disabled(listed.is_none()),
+            )
+    }
+
+    /// Bring a tab to the front (the sidebar highlights the document in
+    /// front) and show its file in the sidebar.
+    pub(super) fn show_tab_in_sidebar(
+        &mut self,
+        doc_id: EntityId,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((g, ix)) = self.position_of(doc_id) {
+            self.activate(g, ix, window, cx);
+        }
+        self.show_in_sidebar(file, cx);
+    }
+
     pub(super) fn render_tab_bar(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (bar_bg, active_bg, border, muted, hover) =
@@ -829,30 +901,9 @@ impl MainWindow {
                 }))
                 .context_menu({
                     let view = cx.entity().downgrade();
-                    move |menu: PopupMenu, _, _| {
-                        let item = |label: &'static str,
-                                    f: Box<dyn Fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>| {
-                            let view = view.clone();
-                            PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| f(this, window, cx)).ok();
-                            })
-                        };
-                        menu.item(item(
-                            "Close Tab",
-                            Box::new(move |this, window, cx| this.close_tab(g, ix, window, cx)),
-                        ))
-                        .item(item(
-                            "Close Other Tabs",
-                            Box::new(move |this, window, cx| this.close_other_tabs(doc_id, window, cx)),
-                        ))
-                        .separator()
-                        .item(item(
-                            "Move Tab to New Window",
-                            Box::new(move |this, window, cx| {
-                                this.activate(g, ix, window, cx);
-                                this.move_tab_to_new_window(&MoveTabToNewWindow, window, cx);
-                            }),
-                        ))
+                    move |menu, _, cx| match view.upgrade() {
+                        Some(view) => view.read(cx).tab_menu(doc_id, menu, cx),
+                        None => menu,
                     }
                 });
             tabs.push(tab);
