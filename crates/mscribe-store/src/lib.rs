@@ -40,6 +40,9 @@ pub enum Outcome {
     Cancelled,
     /// Waiting for someone's approval (Ask to Buy) or the bank's.
     Pending,
+    /// The App Store took it, but this Mac couldn't check its receipt: it
+    /// may well be paid, so don't suggest trying again.
+    Unconfirmed,
     /// It didn't go through, and why.
     Failed(String),
 }
@@ -118,6 +121,7 @@ fn outcome(answer: Answer) -> Outcome {
         "thanks" => Outcome::Thanks,
         "cancelled" => Outcome::Cancelled,
         "pending" => Outcome::Pending,
+        "unconfirmed" => Outcome::Unconfirmed,
         _ => Outcome::Failed(answer.error.unwrap_or_else(|| "the App Store couldn't complete it".into())),
     }
 }
@@ -140,9 +144,12 @@ mod tests {
         let failed = || parse(br#"{"outcome":"failed","tips":[],"error":"offline"}"#).unwrap();
         assert_eq!(in_order(failed(), &["a"]), Err("offline".into()));
         assert_eq!(outcome(failed()), Outcome::Failed("offline".into()));
-        for (name, expected) in
-            [("thanks", Outcome::Thanks), ("cancelled", Outcome::Cancelled), ("pending", Outcome::Pending)]
-        {
+        for (name, expected) in [
+            ("thanks", Outcome::Thanks),
+            ("cancelled", Outcome::Cancelled),
+            ("pending", Outcome::Pending),
+            ("unconfirmed", Outcome::Unconfirmed),
+        ] {
             assert_eq!(outcome(parse(format!(r#"{{"outcome":"{name}"}}"#).as_bytes()).unwrap()), expected);
         }
         assert!(parse(b"nonsense").is_err());

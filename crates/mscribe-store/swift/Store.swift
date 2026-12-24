@@ -66,7 +66,9 @@ func buy(_ id: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ repl
                 await transaction.finish()
                 caller.send(Answer(outcome: "thanks"))
             case .success(.unverified):
-                caller.send(Answer(outcome: "failed", error: "the App Store's receipt couldn't be checked"))
+                // Paid, as far as the App Store says, but its signature
+                // didn't check out here.
+                caller.send(Answer(outcome: "unconfirmed"))
             case .userCancelled:
                 caller.send(Answer(outcome: "cancelled"))
             case .pending:
@@ -84,6 +86,13 @@ func buy(_ id: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ repl
 
 @_cdecl("mscribe_store_finish_transactions")
 func finishTransactions() {
+    // Left unfinished last time. `updates` should bring these too, but some
+    // developers report it doesn't always.
+    Task.detached {
+        for await case .verified(let transaction) in Transaction.unfinished {
+            await transaction.finish()
+        }
+    }
     Task.detached {
         for await case .verified(let transaction) in Transaction.updates {
             await transaction.finish()

@@ -42,6 +42,8 @@ mod sample {
         Thanks,
         Cancelled,
         Pending,
+        #[allow(dead_code)]
+        Unconfirmed,
         Failed(String),
     }
 

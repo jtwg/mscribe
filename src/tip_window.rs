@@ -22,12 +22,36 @@ enum Offer {
     Unavailable,
 }
 
+/// The tip under way. The app's, not the window's: closing the window and
+/// opening it again doesn't offer a second one, or lose how it went.
+#[derive(Default)]
+struct Payment {
+    /// Apple's payment sheet is up.
+    paying: bool,
+    /// How the last tip went.
+    message: Option<SharedString>,
+}
+impl Global for Payment {}
+
+/// What to say about how a tip went; nothing if it was cancelled.
+fn message(outcome: Outcome) -> Option<SharedString> {
+    match outcome {
+        Outcome::Thanks => Some("Thank you! Your tip helps keep mscribe going.".into()),
+        Outcome::Cancelled => None,
+        Outcome::Pending => Some("Thank you! Your tip is waiting for approval.".into()),
+        Outcome::Unconfirmed => Some(
+            "The App Store took your tip, but mscribe couldn\u{2019}t confirm it. Check your purchase history before trying again."
+                .into(),
+        ),
+        // Apple's own messages may end with a full stop.
+        Outcome::Failed(why) => {
+            Some(format!("Your tip didn\u{2019}t go through: {}.", why.trim_end().trim_end_matches('.')).into())
+        }
+    }
+}
+
 pub struct TipWindow {
     offer: Offer,
-    /// A tip is going through: Apple's payment sheet is up.
-    paying: bool,
-    /// How the last one went.
-    message: Option<SharedString>,
 }
 
 impl TipWindow {
@@ -52,14 +76,23 @@ impl TipWindow {
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut this = Self { offer: Offer::Loading, paying: false, message: None };
+        cx.default_global::<Payment>();
+        cx.observe_global::<Payment>(|_, cx| cx.notify()).detach();
+        // How it went has been seen, unless it's still under way.
+        cx.on_release(|_, cx| {
+            let payment = cx.default_global::<Payment>();
+            if !payment.paying {
+                payment.message = None;
+            }
+        })
+        .detach();
+        let mut this = Self { offer: Offer::Loading };
         this.load(cx);
         this
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.offer = Offer::Loading;
-        self.message = None;
         cx.spawn(async move |this, cx| {
             let loaded = tips::load().await;
             this.update(cx, |this, cx| {
@@ -81,39 +114,32 @@ impl TipWindow {
 
     /// Leave the tip `id`. One at a time.
     fn leave(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.paying {
+        let payment = cx.default_global::<Payment>();
+        if payment.paying {
             return;
         }
-        self.paying = true;
-        self.message = None;
-        cx.spawn(async move |this, cx| {
-            let outcome = tips::buy(id).await;
-            this.update(cx, |this, cx| {
-                this.paying = false;
-                this.message = match outcome {
-                    Outcome::Thanks => Some("Thank you! Your tip helps keep mscribe going.".into()),
-                    Outcome::Cancelled => None,
-                    Outcome::Pending => Some("Thank you! Your tip is waiting for approval.".into()),
-                    Outcome::Failed(why) => Some(format!("Your tip didn\u{2019}t go through: {why}.").into()),
-                };
-                cx.notify();
-            })
-            .ok();
+        *payment = Payment { paying: true, message: None };
+        // Runs on if the window closes.
+        let app: &mut App = cx;
+        app.spawn(async move |cx| {
+            let message = message(tips::buy(id).await);
+            cx.update(|cx| cx.set_global(Payment { paying: false, message }));
         })
         .detach();
-        cx.notify();
     }
 }
 
 impl Render for TipWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let Payment { paying, message } = cx.global::<Payment>();
+        let (paying, message) = (*paying, message.clone());
         let offer = match &self.offer {
             Offer::Loading => div().text_sm().text_color(muted).child("Asking the App Store\u{2026}").into_any_element(),
             Offer::Unavailable => v_flex()
                 .gap_3()
                 .items_center()
-                .child(div().text_sm().text_center().child("The App Store can\u{2019}t be reached right now."))
+                .child(div().text_sm().text_center().child("Tips aren\u{2019}t available right now."))
                 .child(Button::new("tips-again").label("Try Again").on_click(cx.listener(|this, _, _, cx| this.load(cx))))
                 .into_any_element(),
             Offer::Tips(tips) => v_flex()
@@ -126,7 +152,7 @@ impl Render for TipWindow {
                         // The name is for VoiceOver.
                         .accessibility_label(format!("{}, {}", tip.name, tip.price))
                         .w_full()
-                        .disabled(self.paying)
+                        .disabled(paying)
                         .on_click(cx.listener(move |this, _, _, cx| this.leave(id.clone(), cx)))
                 }))
                 .into_any_element(),
@@ -143,21 +169,31 @@ impl Render for TipWindow {
                 "mscribe is free. If you find it useful, a tip helps pay for its development. Tips are optional and don\u{2019}t unlock anything.",
             ))
             .child(offer)
-            .when_some(self.message.clone(), |d, m| d.child(div().text_sm().text_center().child(m)))
+            .when_some(message, |d, m| d.child(div().text_sm().text_center().child(m)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use super::{Outcome, message};
 
-    use super::{Offer, TipWindow};
+    #[test]
+    fn messages() {
+        let failed = |why: &str| message(Outcome::Failed(why.into())).unwrap().to_string();
+        assert_eq!(failed("Unable to connect."), "Your tip didn\u{2019}t go through: Unable to connect.");
+        assert_eq!(failed("offline"), "Your tip didn\u{2019}t go through: offline.");
+        // It may be paid: never "didn't go through".
+        let unconfirmed = message(Outcome::Unconfirmed).unwrap();
+        assert!(unconfirmed.contains("took your tip") && unconfirmed.contains("before trying again"));
+    }
 
     /// With the sample tips: three sizes; each way a tip can go is shown,
-    /// and a second click while one goes through does nothing.
+    /// and a second click while one goes through does nothing, even in a
+    /// window opened again.
     #[cfg(not(feature = "tip-jar"))]
     #[gpui_kit::test]
-    fn leaving_a_tip(cx: &mut TestAppContext) {
+    fn leaving_a_tip(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Offer, Payment, TipWindow};
         cx.update(gpui_kit::init);
         let (view, cx) = cx.add_window_view(|_, cx| TipWindow::new(cx));
         cx.run_until_parked();
@@ -169,15 +205,22 @@ mod tests {
         for (id, said) in [(&ids[0], Some("Thank you! Your tip helps")), (&ids[1], None), (&ids[2], Some("waiting"))] {
             view.update(cx, |this, cx| {
                 this.leave(id.clone(), cx);
-                assert!(this.paying);
-                this.leave("another".into(), cx);
+                assert!(cx.global::<Payment>().paying);
+            });
+            // Another window, as after closing this one: still under way.
+            // ("another" would say it failed.)
+            cx.update(|_, cx| {
+                use gpui_kit::AppContext as _;
+                let again = cx.new(TipWindow::new);
+                again.update(cx, |this, cx| this.leave("another".into(), cx));
             });
             cx.run_until_parked();
-            view.read_with(cx, |this, _| {
-                assert!(!this.paying);
+            cx.update(|_, cx| {
+                let payment = cx.global::<Payment>();
+                assert!(!payment.paying);
                 match said {
-                    Some(said) => assert!(this.message.as_ref().unwrap().contains(said), "{:?}", this.message),
-                    None => assert_eq!(this.message, None, "cancelling says nothing"),
+                    Some(said) => assert!(payment.message.as_ref().unwrap().contains(said), "{:?}", payment.message),
+                    None => assert_eq!(payment.message, None, "cancelling says nothing"),
                 }
             });
         }
