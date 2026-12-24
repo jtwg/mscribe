@@ -11,8 +11,9 @@
 //! Neither mounts a disconnected volume or shows anything on screen: a
 //! bookmark to a server or drive that isn't connected fails quickly.
 //!
-//! This is the only `unsafe` code in mscribe. macOS's Foundation API for
-//! this has no safe Rust binding, so the three calls that need it are here,
+//! This is the only `unsafe` code in mscribe, but for the App Store
+//! version's tips (mscribe-store). macOS's Foundation API for this has no
+//! safe Rust binding, so the three calls that need it are here,
 //! each with the reason it's sound, and the app keeps
 //! `#![forbid(unsafe_code)]`.
 

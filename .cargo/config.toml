@@ -1,0 +1,5 @@
+# The oldest macOS mscribe runs on, as in scripts/app-store.sh. Rust's own
+# default (11) would have a build with the tip jar look for Swift's
+# concurrency library, part of macOS since 12, where it isn't.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.0"

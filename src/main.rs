@@ -27,6 +27,8 @@ mod syntax;
 mod table_window;
 mod terminal_theme;
 mod theme_store;
+mod tip_window;
+mod tips;
 mod trashing;
 #[cfg(test)]
 mod vendor_check;
@@ -163,6 +165,9 @@ fn main() {
         });
 
         // Menus are built by the main window, from its settings.
+
+        // Tips that go through later (after a parent's approval, say).
+        tips::finish_transactions();
 
         // First, access to the folders and files the user chose before (the
         // App Sandbox forgets it at quit); follow any that moved.

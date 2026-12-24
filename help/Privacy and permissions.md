@@ -20,6 +20,13 @@ accounts, analytics or ads.
   could run something (apps, scripts, installers) are only shown in Finder, and links
   that hand off to another app ask first.
 
+## Tips
+
+mscribe is free. In the Mac App Store version, **mscribe → Leave a Tip…** lets you
+support it if you'd like to. Tips are optional and don't unlock anything, and mscribe
+never asks for one. The App Store handles the payment: mscribe learns only whether it
+went through, not who you are or how you paid.
+
 ## When macOS asks
 
 - **"mscribe is trying to access the pasteboard."** In Vim mode, putting something

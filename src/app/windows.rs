@@ -125,7 +125,7 @@ fn ask_then(cx: &mut App, done: fn(&mut App)) {
 
 /// Settings › Reset mscribe…: every setting back to its default. After
 /// asking about unsaved changes (Cancel stops), every window closes (tables
-/// popped out and About too),
+/// popped out, About and Leave a Tip too),
 /// the settings, open windows, sidebar folders (and access to them) and Vim
 /// history are forgotten, and one new window opens. Imported themes stay.
 pub fn reset_all(cx: &mut App) {

@@ -116,6 +116,13 @@ The help pages (Help → mscribe Help) are the Markdown files in `help/`. `insta
 copies them into the app, and mscribe opens them read-only; a test checks that every
 link between them leads to a page.
 
+## Tips
+
+The Mac App Store version has **mscribe → Leave a Tip…**, through Apple's In-App
+Purchase (`crates/mscribe-store`, the `tip-jar` feature, which only
+`scripts/app-store.sh` turns on). A copy you build yourself has no tip jar; debug
+builds show it with sample tips that charge nothing.
+
 ## Vim mode
 
 Vim mode is off by default. Turn it on in **Settings → Editor**. It's real Vim:

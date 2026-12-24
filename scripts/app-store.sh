@@ -66,7 +66,8 @@ PKG_SIGNER=$(security find-identity -v | grep "\"\(3rd Party Mac Developer Insta
 # ---- Build: both architectures, then one universal binary -----------------
 say "Building for Apple Silicon and Intel (macOS $MIN_MACOS and later)"
 for t in $TARGETS; do
-    cargo build --release --locked --target "$t"
+    # With the tip jar (Apple's In-App Purchase), which only this version has.
+    cargo build --release --locked --features tip-jar --target "$t"
 done
 # Assemble the bundle (icon, Info.plist, document types) with the usual script.
 ./scripts/install.sh --no-install >/dev/null
